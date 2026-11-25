@@ -1,0 +1,120 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String          @id @default(uuid())
+  email        String          @unique
+  passwordHash String
+  name         String
+  timezone     String          @default("Asia/Tehran")
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  decks        Deck[]
+  progresses   CardProgress[]
+  histories    ReviewHistory[]
+  settings     UserSettings?
+  importJobs   ImportJob[]
+}
+
+model UserSettings {
+  id                 String   @id @default(uuid())
+  userId             String   @unique
+  dailyNewCardsLimit Int      @default(10)
+  totalBoxCount      Int      @default(5)
+  boxIntervalsDays   String   @default("1,2,4,7,14") // Comma-separated intervals in days
+  soundEnabled       Boolean  @default(true)
+  animationEnabled   Boolean  @default(true)
+  theme              String   @default("system")
+  updatedAt          DateTime @updatedAt
+
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Deck {
+  id          String       @id @default(uuid())
+  userId      String
+  title       String
+  description String?
+  color       String       @default("#4f46e5")
+  icon        String       @default("layers")
+  isArchived  Boolean      @default(false)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  flashcards  Flashcard[]
+  importJobs  ImportJob[]
+}
+
+model Flashcard {
+  id          String         @id @default(uuid())
+  deckId      String
+  frontText   String
+  backText    String
+  notes       String?
+  tags        String?
+  sortOrder   Int            @default(0)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  deck        Deck           @relation(fields: [deckId], references: [id], onDelete: Cascade)
+  progresses  CardProgress[]
+  histories   ReviewHistory[]
+}
+
+model CardProgress {
+  id                     String    @id @default(uuid())
+  cardId                 String
+  userId                 String
+  currentBox             Int       @default(1)
+  nextReviewDate         DateTime  @default(now())
+  lastReviewedAt         DateTime?
+  consecutiveCorrectCount Int      @default(0)
+  totalCorrectCount      Int       @default(0)
+  totalIncorrectCount    Int       @default(0)
+  isLearned              Boolean   @default(false)
+  isNewCard              Boolean   @default(true)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  card                   Flashcard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  user                   User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([cardId, userId])
+}
+
+model ReviewHistory {
+  id                  String    @id @default(uuid())
+  cardId              String
+  userId              String
+  sourceBox           Int
+  targetBox           Int
+  isCorrect           Boolean
+  reviewedAt          DateTime  @default(now())
+  responseTimeSeconds Int?
+
+  card                Flashcard @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ImportJob {
+  id            String   @id @default(uuid())
+  userId        String
+  deckId        String
+  fileName      String
+  totalRows     Int      @default(0)
+  importedCount Int      @default(0)
+  skippedCount  Int      @default(0)
+  status        String   @default("completed")
+  createdAt     DateTime @default(now())
+
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deck          Deck     @relation(fields: [deckId], references: [id], onDelete: Cascade)
+}
