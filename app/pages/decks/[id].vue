@@ -199,6 +199,7 @@ const activeVerseVerbTitle = ref('')
 const activeVerseSearchUrl = ref('')
 const activeVersePersianMeaning = ref('')
 const activeVerseVerbRoot = ref('')
+const activeVerseFilterDerivative = ref('')
 const isLoadingInitialVerses = ref(false)
 const isLoadingMoreVerses = ref(false)
 const versesErrorMessage = ref('')
@@ -216,16 +217,48 @@ const versesList = ref<Array<{
   englishMeaning: string
   persianMeaning: string
   makaremTranslation?: string
+  shirvaniTranslation?: string
   verseHtml: string
   addressText: string
 }>>([])
 
-function getCardSearchUrl(notes?: string | null): string | null {
+interface QuranVerbDerivative {
+  arabic: string
+  persian: string
+  english?: string
+}
+
+interface QuranVerbMetadata {
+  verb: string
+  root: string
+  form?: string
+  frequency: number
+  searchUrl: string
+  english: string
+  persianMeaning: string
+  derivatives: QuranVerbDerivative[]
+}
+
+function toPersianDigits(value: number | string): string {
+  const persianDigits = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹']
+  return String(value).replace(/[0-9]/g, (digit) => persianDigits[Number(digit)] || digit)
+}
+
+function getQuranVerbMetadata(notes?: string | null): QuranVerbMetadata | null {
   if (!notes) return null
   try {
     const parsedNotes = JSON.parse(notes)
     if (parsedNotes && typeof parsedNotes === 'object' && parsedNotes.searchUrl) {
-      return parsedNotes.searchUrl
+      return {
+        verb: parsedNotes.verb || '',
+        root: parsedNotes.root || '',
+        form: parsedNotes.form || '',
+        frequency: Number(parsedNotes.frequency) || 0,
+        searchUrl: parsedNotes.searchUrl,
+        english: parsedNotes.english || '',
+        persianMeaning: parsedNotes.persianMeaning || '',
+        derivatives: Array.isArray(parsedNotes.derivatives) ? parsedNotes.derivatives : []
+      }
     }
   } catch {
     // not JSON
@@ -233,16 +266,23 @@ function getCardSearchUrl(notes?: string | null): string | null {
   return null
 }
 
+function getCardSearchUrl(notes?: string | null): string | null {
+  return getQuranVerbMetadata(notes)?.searchUrl || null
+}
+
+function getCardDerivatives(notes?: string | null): QuranVerbDerivative[] {
+  return getQuranVerbMetadata(notes)?.derivatives || []
+}
+
 function formatCardNotes(notes?: string | null): string {
   if (!notes) return ''
   try {
     const parsedNotes = JSON.parse(notes)
-    if (parsedNotes && typeof parsedNotes === 'object' && parsedNotes.searchUrl) {
-      const parts = []
-      if (parsedNotes.english) parts.push(`معادل انگلیسی: ${parsedNotes.english}`)
-      if (parsedNotes.root) parts.push(`ریشه: ${parsedNotes.root}`)
-      if (parsedNotes.frequency) parts.push(`تکرار در قرآن: ${parsedNotes.frequency} بار`)
-      return parts.join(' | ')
+    if (parsedNotes && typeof parsedNotes === 'object') {
+      if (parsedNotes.searchUrl) {
+        return ''
+      }
+      return parsedNotes.text || parsedNotes.content || ''
     }
   } catch {
     // plain text
@@ -250,7 +290,23 @@ function formatCardNotes(notes?: string | null): string {
   return notes
 }
 
-async function openVersesModal(card: any): Promise<void> {
+function buildVersesQueryString(pageNumber: number): string {
+  const queryParams = new URLSearchParams()
+  queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
+  queryParams.set('searchPage', String(pageNumber))
+  if (activeVersePersianMeaning.value) {
+    queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
+  }
+  if (activeVerseVerbRoot.value) {
+    queryParams.set('verbRoot', activeVerseVerbRoot.value)
+  }
+  if (activeVerseFilterDerivative.value) {
+    queryParams.set('filterDerivative', activeVerseFilterDerivative.value)
+  }
+  return queryParams.toString()
+}
+
+async function openVersesModal(card: any, derivativeArabic?: string): Promise<void> {
   const searchUrl = getCardSearchUrl(card.notes)
   if (!searchUrl) return
 
@@ -276,6 +332,7 @@ async function openVersesModal(card: any): Promise<void> {
   activeVerseSearchUrl.value = searchUrl
   activeVersePersianMeaning.value = persianMeaning
   activeVerseVerbRoot.value = verbRoot
+  activeVerseFilterDerivative.value = (derivativeArabic || '').trim()
   isVersesModalOpen.value = true
 
   versesCurrentPage.value = 1
@@ -295,17 +352,7 @@ async function loadInitialVerses(): Promise<void> {
   versesErrorMessage.value = ''
 
   try {
-    const queryParams = new URLSearchParams()
-    queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
-    queryParams.set('searchPage', '1')
-    if (activeVersePersianMeaning.value) {
-      queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
-    }
-    if (activeVerseVerbRoot.value) {
-      queryParams.set('verbRoot', activeVerseVerbRoot.value)
-    }
-
-    const response: any = await $fetch(`/api/flashcards?${queryParams.toString()}`)
+    const response: any = await $fetch(`/api/flashcards?${buildVersesQueryString(1)}`)
     versesList.value = response?.verses || []
     versesTotalCount.value = response?.totalCount || versesList.value.length
     versesTotalPages.value = response?.totalPages || 1
@@ -313,7 +360,7 @@ async function loadInitialVerses(): Promise<void> {
     versesCurrentPage.value = 1
 
     if (versesList.value.length === 0) {
-      versesErrorMessage.value = 'هیچ آیه‌ای برای این فعل در پایگاه داده قرآن یافت نشد.'
+      versesErrorMessage.value = 'هیچ آیه‌ای برای این مورد در پایگاه داده قرآن یافت نشد.'
     }
   } catch (error: any) {
     versesErrorMessage.value = 'خطا در بارگذاری آیات. لطفاً اتصال اینترنت خود را بررسی کرده و مجدداً تلاش نمایید.'
@@ -329,17 +376,7 @@ async function loadMoreVerses(): Promise<void> {
   const nextPage = versesCurrentPage.value + 1
 
   try {
-    const queryParams = new URLSearchParams()
-    queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
-    queryParams.set('searchPage', String(nextPage))
-    if (activeVersePersianMeaning.value) {
-      queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
-    }
-    if (activeVerseVerbRoot.value) {
-      queryParams.set('verbRoot', activeVerseVerbRoot.value)
-    }
-
-    const response: any = await $fetch(`/api/flashcards?${queryParams.toString()}`)
+    const response: any = await $fetch(`/api/flashcards?${buildVersesQueryString(nextPage)}`)
     const newVerses = response?.verses || []
     if (newVerses.length > 0) {
       versesList.value.push(...newVerses)
@@ -527,40 +564,121 @@ function handleVersesModalScroll(event: Event): void {
               </div>
             </div>
 
-            <!-- Front Text -->
-            <div class="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
-              <span class="text-[10px] text-slate-400 block mb-1">رویه کارت (سؤال):</span>
-              <div class="text-sm font-semibold text-slate-900 dark:text-white leading-relaxed whitespace-pre-wrap arabic-text">
-                {{ card.frontText }}
+            <!-- Quran Verb Card Structured Display -->
+            <template v-if="getQuranVerbMetadata(card.notes)">
+              <div class="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl space-y-2 border border-slate-200/70 dark:border-slate-700/60">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-arabic text-2xl font-extrabold text-slate-900 dark:text-white leading-none">
+                    {{ getQuranVerbMetadata(card.notes)!.verb }}
+                  </span>
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold border border-indigo-200/70 dark:border-indigo-800/50">
+                      ریشه: <strong class="font-arabic text-xs">{{ getQuranVerbMetadata(card.notes)!.root }}</strong>
+                    </span>
+                    <span class="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold border border-emerald-200/70 dark:border-emerald-800/50">
+                      تکرار: {{ toPersianDigits(getQuranVerbMetadata(card.notes)!.frequency) }} بار
+                    </span>
+                  </div>
+                </div>
+                <div class="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 flex flex-col gap-1">
+                  <div class="text-sm font-bold text-indigo-700 dark:text-indigo-300">
+                    {{ getQuranVerbMetadata(card.notes)!.persianMeaning || (card.backText || '').split('\n')[0] }}
+                  </div>
+                  <div v-if="getQuranVerbMetadata(card.notes)!.english" class="text-[11px] text-slate-500 dark:text-slate-400 font-sans dir-ltr text-right">
+                    معادل انگلیسی: <span class="font-semibold text-slate-700 dark:text-slate-300">{{ getQuranVerbMetadata(card.notes)!.english }}</span>
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <!-- Back Text -->
-            <div class="p-3 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100/50 dark:border-indigo-900/30">
-              <span class="text-[10px] text-indigo-400 block mb-1">پشت کارت (پاسخ):</span>
-              <div class="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                {{ card.backText }}
+              <div>
+                <UButton
+                  color="amber"
+                  variant="soft"
+                  size="xs"
+                  icon="i-heroicons-book-open"
+                  label="در کدام آیات مرتبط؟"
+                  block
+                  class="font-semibold shadow-sm justify-center"
+                  @click="openVersesModal(card)"
+                />
               </div>
-            </div>
 
-            <!-- Button: In Which Verses? (for Quran verbs cards) -->
-            <div v-if="getCardSearchUrl(card.notes)" class="pt-0.5">
-              <UButton
-                color="amber"
-                variant="soft"
-                size="xs"
-                icon="i-heroicons-book-open"
-                label="در کدام آیات مرتبط؟"
-                block
-                class="font-semibold shadow-2xs justify-center"
-                @click="openVersesModal(card)"
-              />
-            </div>
+              <!-- Aligned Clickable Derivatives Table -->
+              <div
+                v-if="getCardDerivatives(card.notes).length > 0"
+                class="bg-white dark:bg-slate-900 border border-amber-200/70 dark:border-amber-800/40 rounded-xl overflow-hidden flex flex-col"
+              >
+                <div class="px-2.5 py-1.5 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200/60 dark:border-amber-800/40 flex items-center justify-between text-[11px] font-bold text-amber-900 dark:text-amber-300">
+                  <span class="flex items-center gap-1">
+                    <UIcon name="i-heroicons-table-cells" class="w-3.5 h-3.5 text-amber-600" />
+                    مشتقات این ریشه (کلیک = آیات همان مشتق)
+                  </span>
+                  <span>{{ toPersianDigits(getCardDerivatives(card.notes).length) }} مورد</span>
+                </div>
+                <div class="max-h-56 overflow-auto">
+                  <table class="w-full text-right border-collapse">
+                    <thead class="sticky top-0 z-10 bg-amber-100/95 dark:bg-slate-800 border-b border-amber-200 dark:border-slate-700 text-[10px] font-bold text-amber-950 dark:text-amber-200">
+                      <tr>
+                        <th class="py-1.5 px-2 text-right w-10 whitespace-nowrap">شماره</th>
+                        <th class="py-1.5 px-2 text-right whitespace-nowrap">مشتق شده</th>
+                        <th class="py-1.5 px-2 text-right">ترجمه</th>
+                        <th class="py-1.5 px-2 text-right">معادل انگلیسی</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-amber-100/80 dark:divide-slate-800">
+                      <tr
+                        v-for="(derivative, index) in getCardDerivatives(card.notes)"
+                        :key="index"
+                        class="cursor-pointer hover:bg-amber-50/90 dark:hover:bg-amber-950/30 transition-colors"
+                        title="برای مشاهده آیات مربوط به این مشتق کلیک کنید"
+                        @click="openVersesModal(card, derivative.arabic)"
+                      >
+                        <td class="py-1.5 px-2 text-right align-middle whitespace-nowrap">
+                          <span class="inline-flex w-5 h-5 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 font-bold text-[10px] items-center justify-center">
+                            {{ toPersianDigits(index + 1) }}
+                          </span>
+                        </td>
+                        <td class="py-1.5 px-2 text-right align-middle whitespace-nowrap">
+                          <span class="font-arabic font-bold text-base text-red-600 dark:text-rose-400 leading-none py-0.5">
+                            {{ derivative.arabic }}
+                          </span>
+                        </td>
+                        <td class="py-1.5 px-2 text-right align-middle text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                          {{ derivative.persian }}
+                        </td>
+                        <td class="py-1.5 px-2 text-right align-middle text-[10px] text-slate-500 dark:text-slate-400 font-sans">
+                          <span class="inline-block dir-ltr">{{ derivative.english || '-' }}</span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </template>
 
-            <!-- Extra Notes if any -->
-            <div v-if="card.notes" class="text-xs text-slate-500 bg-slate-100/60 dark:bg-slate-800/20 p-2 rounded-lg">
-              <span class="font-medium">توضیحات:</span> {{ formatCardNotes(card.notes) }}
-            </div>
+            <!-- Standard Non-Quran Card Display -->
+            <template v-else>
+              <!-- Front Text -->
+              <div class="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl">
+                <span class="text-[10px] text-slate-400 block mb-1">رویه کارت (سؤال):</span>
+                <div class="text-sm font-semibold text-slate-900 dark:text-white leading-relaxed whitespace-pre-wrap arabic-text">
+                  {{ card.frontText }}
+                </div>
+              </div>
+
+              <!-- Back Text -->
+              <div class="p-3 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100/50 dark:border-indigo-900/30">
+                <span class="text-[10px] text-indigo-400 block mb-1">پشت کارت (پاسخ):</span>
+                <div class="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                  {{ card.backText }}
+                </div>
+              </div>
+
+              <!-- Extra Notes if any non-empty -->
+              <div v-if="formatCardNotes(card.notes)" class="text-xs text-slate-500 bg-slate-100/60 dark:bg-slate-800/20 p-2 rounded-lg">
+                <span class="font-medium">توضیحات:</span> {{ formatCardNotes(card.notes) }}
+              </div>
+            </template>
           </div>
 
           <!-- History footer -->
@@ -692,43 +810,56 @@ function handleVersesModalScroll(event: Event): void {
       v-model="isVersesModalOpen"
       :ui="{
         width: 'w-full sm:max-w-3xl md:max-w-4xl',
-        rounded: 'rounded-3xl',
-        padding: 'p-4 sm:p-6'
+        rounded: 'rounded-3xl'
       }"
     >
-      <div class="space-y-4">
+      <div class="flex flex-col max-h-[88vh] overflow-hidden bg-white dark:bg-slate-900 rounded-3xl">
         <!-- Modal Header -->
-        <div class="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-slate-800">
-          <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 shadow-2xs">
+        <div class="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-4 bg-slate-50/90 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 border border-amber-200/60 dark:border-amber-800/40">
               <UIcon name="i-heroicons-book-open" class="w-5 h-5" />
             </div>
-            <div>
+            <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs sm:text-sm text-slate-500 font-medium">آیات مرتبط با فعل:</span>
-                <span class="arabic-text text-amber-600 dark:text-amber-400 font-black text-xl sm:text-2xl">{{ activeVerseVerbTitle }}</span>
+                <template v-if="activeVerseFilterDerivative">
+                  <span class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-semibold">آیات قرآنی مشتق:</span>
+                  <span class="font-arabic text-red-600 dark:text-rose-400 font-extrabold text-xl sm:text-2xl leading-normal px-2.5 py-0.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/70 dark:border-rose-800/50">
+                    {{ activeVerseFilterDerivative }}
+                  </span>
+                  <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    از فعل <strong class="font-arabic text-sm">{{ activeVerseVerbTitle }}</strong>
+                  </span>
+                </template>
+                <template v-else>
+                  <span class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-semibold">آیات مرتبط با فعل:</span>
+                  <span class="font-arabic text-amber-700 dark:text-amber-300 font-extrabold text-xl sm:text-2xl leading-normal px-2.5 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/50">
+                    {{ activeVerseVerbTitle }}
+                  </span>
+                </template>
               </div>
-              <div class="flex items-center gap-2 mt-0.5 text-xs text-slate-400">
+              <div class="flex items-center gap-2 mt-1 text-xs text-slate-500 dark:text-slate-400">
                 <span v-if="isLoadingInitialVerses">در حال واکشی آیات از پایگاه داده قرآن...</span>
                 <span v-else>
-                  نمایش <strong class="text-slate-700 dark:text-slate-200 font-bold">{{ versesList.length }}</strong> از <strong class="text-amber-600 dark:text-amber-400 font-bold">{{ versesTotalCount }}</strong> آیه یافت‌شده در کل قرآن
+                  نمایش <strong class="text-slate-800 dark:text-slate-100 font-bold">{{ toPersianDigits(versesList.length) }}</strong> از <strong class="text-amber-600 dark:text-amber-400 font-bold">{{ toPersianDigits(versesTotalCount) }}</strong> آیه {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'یافت‌شده در کل قرآن' }}
                 </span>
               </div>
             </div>
           </div>
           <UButton
             color="gray"
-            variant="ghost"
+            variant="soft"
             icon="i-heroicons-x-mark"
             size="sm"
-            class="rounded-xl"
+            class="rounded-xl shrink-0"
+            title="بستن"
             @click="isVersesModalOpen = false"
           />
         </div>
 
         <!-- Modal Body (Scrollable Container with Infinite Scroll) -->
         <div
-          class="max-h-[68vh] overflow-y-auto space-y-3.5 pr-1 pl-1"
+          class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4"
           @scroll="handleVersesModalScroll"
         >
           <!-- Initial Loading State -->
@@ -781,14 +912,28 @@ function handleVersesModalScroll(event: Event): void {
                 v-html="verseItem.verseHtml"
               />
 
+              <!-- Persian Word-by-Word Translation (Dr. Ali Shirvani) -->
+              <div
+                v-if="verseItem.shirvaniTranslation"
+                class="my-2 p-3 sm:p-3.5 bg-sky-50/75 dark:bg-sky-950/25 rounded-xl border border-sky-200/75 dark:border-sky-900/40 text-xs sm:text-sm"
+              >
+                <div class="flex items-center gap-1.5 font-bold text-sky-800 dark:text-sky-300 text-xs mb-1.5">
+                  <UIcon name="i-heroicons-language" class="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span>ترجمه واژه به واژه (دکتر علی شیروانی):</span>
+                </div>
+                <p class="text-slate-800 dark:text-slate-200 leading-relaxed font-sans text-justify text-xs sm:text-sm font-medium">
+                  {{ verseItem.shirvaniTranslation }}
+                </p>
+              </div>
+
               <!-- Persian Translation (Ayatollah Makarem Shirazi) -->
               <div
                 v-if="verseItem.makaremTranslation"
-                class="my-2.5 p-3 sm:p-3.5 bg-emerald-50/70 dark:bg-emerald-950/25 rounded-xl border border-emerald-200/70 dark:border-emerald-900/40 text-xs sm:text-sm"
+                class="my-2 p-3 sm:p-3.5 bg-emerald-50/70 dark:bg-emerald-950/25 rounded-xl border border-emerald-200/70 dark:border-emerald-900/40 text-xs sm:text-sm"
               >
                 <div class="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300 text-xs mb-1.5">
                   <UIcon name="i-heroicons-document-text" class="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>ترجمه قرآن (آیت‌الله مکارم شیرازی):</span>
+                  <span>ترجمه روان قرآن (آیت‌الله مکارم شیرازی):</span>
                 </div>
                 <p class="text-slate-800 dark:text-slate-200 leading-relaxed font-sans text-justify text-xs sm:text-sm font-medium">
                   {{ verseItem.makaremTranslation }}
@@ -830,8 +975,8 @@ function handleVersesModalScroll(event: Event): void {
               />
               <span class="text-[11px] text-slate-400">یا اسکرول کنید تا ۵۰ آیه بعدی خودکار اضافه شوند</span>
             </div>
-            <div v-else-if="versesList.length > 0" class="py-5 text-center text-xs text-slate-400 font-medium">
-              پایان تمام {{ versesTotalCount }} آیه یافت‌شده برای این فعل در قرآن کریم.
+            <div v-else-if="versesList.length > 0" class="py-4 text-center text-xs text-slate-400 font-medium">
+              پایان تمام {{ toPersianDigits(versesTotalCount) }} آیه یافت‌شده {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'برای این فعل در قرآن کریم' }}.
             </div>
           </div>
 
@@ -842,15 +987,19 @@ function handleVersesModalScroll(event: Event): void {
         </div>
 
         <!-- Modal Footer -->
-        <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-400">
-          <div>
-            مجموع کل: <strong class="text-slate-700 dark:text-slate-200">{{ versesTotalCount }}</strong> آیه در سراسر قرآن
+        <div class="shrink-0 px-4 sm:px-6 py-3.5 bg-slate-50/90 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-1.5">
+            <UIcon name="i-heroicons-information-circle" class="w-4 h-4 text-slate-400 shrink-0" />
+            <span>
+              مجموع کل: <strong class="text-slate-800 dark:text-slate-100">{{ toPersianDigits(versesTotalCount) }}</strong> آیه {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'در سراسر قرآن' }}
+            </span>
           </div>
           <UButton
             color="gray"
-            variant="soft"
+            variant="solid"
             label="بستن پنجره"
             size="sm"
+            class="px-4 font-semibold rounded-xl"
             @click="isVersesModalOpen = false"
           />
         </div>

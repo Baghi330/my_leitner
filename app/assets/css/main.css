@@ -74,6 +74,11 @@ body {
 }
 
 /* Arabic typography support */
+.font-arabic {
+  font-family: var(--font-arabic);
+  direction: rtl;
+}
+
 .arabic-text {
   font-family: var(--font-arabic);
   font-size: 1.6rem;

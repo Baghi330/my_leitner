@@ -229,6 +229,7 @@ const activeVerseVerbTitle = ref('')
 const activeVerseSearchUrl = ref('')
 const activeVersePersianMeaning = ref('')
 const activeVerseVerbRoot = ref('')
+const activeVerseFilterDerivative = ref('')
 const isLoadingInitialVerses = ref(false)
 const isLoadingMoreVerses = ref(false)
 const versesErrorMessage = ref('')
@@ -246,16 +247,48 @@ const versesList = ref<Array<{
   englishMeaning: string
   persianMeaning: string
   makaremTranslation?: string
+  shirvaniTranslation?: string
   verseHtml: string
   addressText: string
 }>>([])
 
-function getCardSearchUrl(notes?: string | null): string | null {
+interface QuranVerbDerivative {
+  arabic: string
+  persian: string
+  english?: string
+}
+
+interface QuranVerbMetadata {
+  verb: string
+  root: string
+  form?: string
+  frequency: number
+  searchUrl: string
+  english: string
+  persianMeaning: string
+  derivatives: QuranVerbDerivative[]
+}
+
+function toPersianDigits(value: number | string): string {
+  const persianDigits = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹']
+  return String(value).replace(/[0-9]/g, (digit) => persianDigits[Number(digit)] || digit)
+}
+
+function getQuranVerbMetadata(notes?: string | null): QuranVerbMetadata | null {
   if (!notes) return null
   try {
     const parsedNotes = JSON.parse(notes)
     if (parsedNotes && typeof parsedNotes === 'object' && parsedNotes.searchUrl) {
-      return parsedNotes.searchUrl
+      return {
+        verb: parsedNotes.verb || '',
+        root: parsedNotes.root || '',
+        form: parsedNotes.form || '',
+        frequency: Number(parsedNotes.frequency) || 0,
+        searchUrl: parsedNotes.searchUrl,
+        english: parsedNotes.english || '',
+        persianMeaning: parsedNotes.persianMeaning || '',
+        derivatives: Array.isArray(parsedNotes.derivatives) ? parsedNotes.derivatives : []
+      }
     }
   } catch {
     // not JSON
@@ -263,16 +296,28 @@ function getCardSearchUrl(notes?: string | null): string | null {
   return null
 }
 
+const currentVerbMetadata = computed<QuranVerbMetadata | null>(() => {
+  return getQuranVerbMetadata(currentCard.value?.notes)
+})
+
+function getCardSearchUrl(notes?: string | null): string | null {
+  return getQuranVerbMetadata(notes)?.searchUrl || null
+}
+
+function getCardDerivatives(notes?: string | null): QuranVerbDerivative[] {
+  return getQuranVerbMetadata(notes)?.derivatives || []
+}
+
 function formatCardNotes(notes?: string | null): string {
   if (!notes) return ''
   try {
     const parsedNotes = JSON.parse(notes)
-    if (parsedNotes && typeof parsedNotes === 'object' && parsedNotes.searchUrl) {
-      const parts = []
-      if (parsedNotes.english) parts.push(`معادل انگلیسی: ${parsedNotes.english}`)
-      if (parsedNotes.root) parts.push(`ریشه: ${parsedNotes.root}`)
-      if (parsedNotes.frequency) parts.push(`تکرار در قرآن: ${parsedNotes.frequency} بار`)
-      return parts.join(' | ')
+    if (parsedNotes && typeof parsedNotes === 'object') {
+      if (parsedNotes.searchUrl) {
+        // اطلاعات افعال قرآن به صورت بهینه و اختصاصی نمایش داده می‌شود تا از تکرار جلوگیری شود
+        return ''
+      }
+      return parsedNotes.text || parsedNotes.content || ''
     }
   } catch {
     // plain text
@@ -280,7 +325,23 @@ function formatCardNotes(notes?: string | null): string {
   return notes
 }
 
-async function openVersesModal(card: any): Promise<void> {
+function buildVersesQueryString(pageNumber: number): string {
+  const queryParams = new URLSearchParams()
+  queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
+  queryParams.set('searchPage', String(pageNumber))
+  if (activeVersePersianMeaning.value) {
+    queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
+  }
+  if (activeVerseVerbRoot.value) {
+    queryParams.set('verbRoot', activeVerseVerbRoot.value)
+  }
+  if (activeVerseFilterDerivative.value) {
+    queryParams.set('filterDerivative', activeVerseFilterDerivative.value)
+  }
+  return queryParams.toString()
+}
+
+async function openVersesModal(card: any, derivativeArabic?: string): Promise<void> {
   const searchUrl = getCardSearchUrl(card.notes)
   if (!searchUrl) return
 
@@ -306,6 +367,7 @@ async function openVersesModal(card: any): Promise<void> {
   activeVerseSearchUrl.value = searchUrl
   activeVersePersianMeaning.value = persianMeaning
   activeVerseVerbRoot.value = verbRoot
+  activeVerseFilterDerivative.value = (derivativeArabic || '').trim()
   isVersesModalOpen.value = true
 
   versesCurrentPage.value = 1
@@ -325,17 +387,7 @@ async function loadInitialVerses(): Promise<void> {
   versesErrorMessage.value = ''
 
   try {
-    const queryParams = new URLSearchParams()
-    queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
-    queryParams.set('searchPage', '1')
-    if (activeVersePersianMeaning.value) {
-      queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
-    }
-    if (activeVerseVerbRoot.value) {
-      queryParams.set('verbRoot', activeVerseVerbRoot.value)
-    }
-
-    const response: any = await $fetch(`/api/flashcards?${queryParams.toString()}`)
+    const response: any = await $fetch(`/api/flashcards?${buildVersesQueryString(1)}`)
     versesList.value = response?.verses || []
     versesTotalCount.value = response?.totalCount || versesList.value.length
     versesTotalPages.value = response?.totalPages || 1
@@ -343,7 +395,7 @@ async function loadInitialVerses(): Promise<void> {
     versesCurrentPage.value = 1
 
     if (versesList.value.length === 0) {
-      versesErrorMessage.value = 'هیچ آیه‌ای برای این فعل در پایگاه داده قرآن یافت نشد.'
+      versesErrorMessage.value = 'هیچ آیه‌ای برای این مورد در پایگاه داده قرآن یافت نشد.'
     }
   } catch (error: any) {
     versesErrorMessage.value = 'خطا در بارگذاری آیات. لطفاً اتصال اینترنت خود را بررسی کرده و مجدداً تلاش نمایید.'
@@ -359,17 +411,7 @@ async function loadMoreVerses(): Promise<void> {
   const nextPage = versesCurrentPage.value + 1
 
   try {
-    const queryParams = new URLSearchParams()
-    queryParams.set('searchVersesUrl', activeVerseSearchUrl.value)
-    queryParams.set('searchPage', String(nextPage))
-    if (activeVersePersianMeaning.value) {
-      queryParams.set('verbPersianMeaning', activeVersePersianMeaning.value)
-    }
-    if (activeVerseVerbRoot.value) {
-      queryParams.set('verbRoot', activeVerseVerbRoot.value)
-    }
-
-    const response: any = await $fetch(`/api/flashcards?${queryParams.toString()}`)
+    const response: any = await $fetch(`/api/flashcards?${buildVersesQueryString(nextPage)}`)
     const newVerses = response?.verses || []
     if (newVerses.length > 0) {
       versesList.value.push(...newVerses)
@@ -516,7 +558,7 @@ onUnmounted(() => {
       </div>
 
       <!-- FLASHCARD 3D FLIP CONTAINER -->
-      <div class="card-perspective w-full h-[380px] sm:h-[440px] md:h-[480px] lg:h-[500px] select-none">
+      <div class="card-perspective w-full h-[460px] sm:h-[540px] md:h-[580px] lg:h-[620px] select-none">
         <div
           class="card-inner-flip cursor-pointer"
           :class="{ 'is-flipped': isAnswerRevealed }"
@@ -524,15 +566,15 @@ onUnmounted(() => {
         >
           <!-- FRONT FACE -->
           <div
-            class="card-face card-face-front rounded-3xl bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 shadow-xl p-6 sm:p-10 flex flex-col justify-between"
+            class="card-face card-face-front rounded-3xl bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 shadow-xl p-4 sm:p-6 md:p-8 flex flex-col justify-between"
             :class="{ 'opacity-0': isAnswerRevealed }"
           >
-            <div class="flex items-center justify-between text-xs text-slate-400">
+            <div class="flex items-center justify-between gap-2 text-xs text-slate-400 shrink-0">
               <span class="flex items-center gap-1.5 font-medium">
                 <UIcon name="i-heroicons-question-mark-circle" class="w-4 h-4 text-indigo-500" />
                 رویه کارت (سؤال)
               </span>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
                 <UButton
                   v-if="getCardSearchUrl(currentCard.notes)"
                   color="amber"
@@ -557,28 +599,45 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div class="flex-1 flex flex-col items-center justify-center py-6 px-4">
-              <div class="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white leading-relaxed text-center arabic-text tracking-wide">
+            <div class="flex-1 flex flex-col items-center justify-center py-6 px-4 gap-4">
+              <template v-if="currentVerbMetadata">
+                <div class="font-arabic text-4xl sm:text-5xl md:text-6xl font-extrabold text-slate-900 dark:text-white leading-relaxed text-center tracking-wide">
+                  {{ currentVerbMetadata.verb }}
+                </div>
+                <div class="flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm">
+                  <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold border border-indigo-200/70 dark:border-indigo-800/50">
+                    ریشه: <strong class="font-arabic text-base leading-none">{{ currentVerbMetadata.root }}</strong>
+                  </span>
+                  <span class="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200/70 dark:border-emerald-800/50">
+                    تکرار در قرآن: <strong>{{ toPersianDigits(currentVerbMetadata.frequency) }} بار</strong>
+                  </span>
+                </div>
+              </template>
+              <div
+                v-else
+                class="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white leading-relaxed text-center arabic-text tracking-wide whitespace-pre-wrap"
+              >
                 {{ currentCard.frontText }}
               </div>
             </div>
 
-            <div class="text-center pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-400">
+            <div class="text-center pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-400 shrink-0">
               {{ currentCard.tags ? `برچسب‌ها: ${currentCard.tags}` : 'برای چرخش کارت و مشاهده پاسخ، روی کارت کلیک کنید یا کلید Space را بزنید' }}
             </div>
           </div>
 
           <!-- BACK FACE -->
           <div
-            class="card-face card-face-back rounded-3xl bg-white dark:bg-slate-900 border-2 border-indigo-400/80 dark:border-indigo-800 shadow-xl p-6 sm:p-10 flex flex-col justify-between"
+            class="card-face card-face-back rounded-3xl bg-white dark:bg-slate-900 border-2 border-indigo-400/80 dark:border-indigo-800 shadow-xl p-4 sm:p-6 md:p-7 flex flex-col gap-3 overflow-hidden"
             :class="{ 'opacity-0': !isAnswerRevealed }"
           >
-            <div class="flex items-center justify-between text-xs text-indigo-600 dark:text-indigo-400 font-medium">
+            <!-- Top Bar (Fixed) -->
+            <div class="flex items-center justify-between gap-2 text-xs text-indigo-600 dark:text-indigo-400 font-medium shrink-0">
               <span class="flex items-center gap-1.5">
-                <UIcon name="i-heroicons-check-circle" class="w-4 h-4" />
-                پشت کارت (پاسخ و معانی)
+                <UIcon name="i-heroicons-check-circle" class="w-4 h-4 shrink-0" />
+                <span>پشت کارت (پاسخ و معانی)</span>
               </span>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5 sm:gap-2">
                 <UButton
                   color="red"
                   variant="ghost"
@@ -589,39 +648,138 @@ onUnmounted(() => {
                   title="حذف کامل این کلمه به دلیل تسلط قبلی"
                   @click.stop="handleRemoveCurrentCard"
                 />
-                <span class="text-xs text-slate-400">دکمه‌های ارزیابی در زیر</span>
+                <span class="hidden sm:inline text-xs text-slate-400">دکمه‌های ارزیابی در زیر</span>
               </div>
             </div>
 
-            <div class="flex-1 flex flex-col items-center justify-center py-6 px-4 space-y-4 overflow-y-auto">
-              <!-- Question summary badge on the back face for context clarity -->
-              <div class="inline-block px-4 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-bold arabic-text border border-slate-200 dark:border-slate-700">
-                سؤال: {{ currentCard.frontText }}
+            <!-- Quran Verb Structured Layout: Fixed Core Summary + Scrollable Numbered Derivatives -->
+            <template v-if="currentVerbMetadata">
+              <!-- Fixed Core Info Card -->
+              <div class="shrink-0 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3 sm:p-4 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-700/70">
+                  <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+                    <span class="font-arabic text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white leading-none">
+                      {{ currentVerbMetadata.verb }}
+                    </span>
+                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-100/80 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 text-xs font-semibold border border-indigo-200/70 dark:border-indigo-800/50">
+                      ریشه: <strong class="font-arabic text-sm leading-none">{{ currentVerbMetadata.root }}</strong>
+                    </span>
+                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100/80 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-xs font-semibold border border-emerald-200/70 dark:border-emerald-800/50">
+                      تکرار: <strong>{{ toPersianDigits(currentVerbMetadata.frequency) }} بار</strong>
+                    </span>
+                  </div>
+
+                  <UButton
+                    color="amber"
+                    variant="soft"
+                    size="xs"
+                    icon="i-heroicons-book-open"
+                    label="در کدام آیات مرتبط؟"
+                    class="font-bold shadow-sm hover:bg-amber-100 dark:hover:bg-amber-950/60"
+                    @click.stop="openVersesModal(currentCard)"
+                  />
+                </div>
+
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-4 text-right">
+                  <div class="flex flex-wrap items-baseline gap-1.5">
+                    <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">معنای محوری:</span>
+                    <span class="text-base sm:text-xl font-extrabold text-indigo-700 dark:text-indigo-300 leading-snug">
+                      {{ currentVerbMetadata.persianMeaning || (currentCard.backText || '').split('\n')[0] }}
+                    </span>
+                  </div>
+                  <div v-if="currentVerbMetadata.english" class="flex items-center gap-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400 shrink-0">
+                    <span>معادل انگلیسی:</span>
+                    <span class="font-sans font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 dir-ltr">
+                      {{ currentVerbMetadata.english }}
+                    </span>
+                  </div>
+                </div>
               </div>
 
-              <div class="text-xl sm:text-2xl md:text-3xl font-bold text-slate-900 dark:text-white leading-relaxed text-center max-w-2xl whitespace-pre-wrap">
-                {{ currentCard.backText }}
+              <!-- Scrollable Aligned Derivatives Table with Sticky Header -->
+              <div
+                v-if="currentVerbMetadata.derivatives.length > 0"
+                class="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800/40 rounded-2xl overflow-hidden"
+                @click.stop
+              >
+                <div class="shrink-0 px-3.5 py-2 border-b border-amber-200/70 dark:border-amber-800/40 bg-amber-50/80 dark:bg-amber-950/30 flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 text-xs font-bold text-amber-900 dark:text-amber-300">
+                    <UIcon name="i-heroicons-table-cells" class="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>مشتقات این ریشه در قرآن (برای مشاهده آیات هر مشتق، روی سطر کلیک کنید)</span>
+                  </div>
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/50 shrink-0">
+                    {{ toPersianDigits(currentVerbMetadata.derivatives.length) }} مورد
+                  </span>
+                </div>
+
+                <div class="flex-1 min-h-0 overflow-auto">
+                  <table class="w-full text-right border-collapse">
+                    <thead class="sticky top-0 z-10 bg-amber-100/95 dark:bg-slate-800 border-b border-amber-200 dark:border-slate-700 text-[11px] sm:text-xs font-bold text-amber-950 dark:text-amber-200">
+                      <tr>
+                        <th class="py-2 px-2.5 text-right w-14 whitespace-nowrap">شماره</th>
+                        <th class="py-2 px-2.5 text-right whitespace-nowrap">مشتق شده</th>
+                        <th class="py-2 px-2.5 text-right">ترجمه</th>
+                        <th class="py-2 px-2.5 text-right">معادل انگلیسی</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-amber-100/80 dark:divide-slate-800">
+                      <tr
+                        v-for="(derivative, index) in currentVerbMetadata.derivatives"
+                        :key="index"
+                        class="cursor-pointer hover:bg-amber-50/90 dark:hover:bg-amber-950/30 transition-colors group"
+                        title="برای مشاهده آیات مربوط به این مشتق کلیک کنید"
+                        @click.stop="openVersesModal(currentCard, derivative.arabic)"
+                      >
+                        <td class="py-2 px-2.5 text-right align-middle whitespace-nowrap">
+                          <span class="inline-flex w-6 h-6 rounded-full bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 font-bold text-xs items-center justify-center border border-amber-200/80 dark:border-amber-800/60 group-hover:bg-amber-200 dark:group-hover:bg-amber-900">
+                            {{ toPersianDigits(index + 1) }}
+                          </span>
+                        </td>
+                        <td class="py-2 px-2.5 text-right align-middle whitespace-nowrap">
+                          <span class="font-arabic font-bold text-lg sm:text-xl text-red-600 dark:text-rose-400 leading-normal">
+                            {{ derivative.arabic }}
+                          </span>
+                        </td>
+                        <td class="py-2 px-2.5 text-right align-middle">
+                          <span class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 leading-relaxed">
+                            {{ derivative.persian }}
+                          </span>
+                        </td>
+                        <td class="py-2 px-2.5 text-right align-middle">
+                          <span class="text-xs text-slate-500 dark:text-slate-400 font-sans inline-block dir-ltr">
+                            {{ derivative.english || '-' }}
+                          </span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
-              <!-- Button: In Which Verses? -->
-              <div v-if="getCardSearchUrl(currentCard.notes)" class="pt-1">
-                <UButton
-                  color="amber"
-                  variant="soft"
-                  size="sm"
-                  icon="i-heroicons-book-open"
-                  label="در کدام آیات مرتبط؟"
-                  class="font-bold shadow-xs hover:bg-amber-100 dark:hover:bg-amber-950/60"
-                  @click.stop="openVersesModal(currentCard)"
-                />
+              <div v-else class="flex-1 flex items-center justify-center text-xs text-slate-400">
+                مشتق دیگری برای این فعل ثبت نشده است.
               </div>
+            </template>
 
-              <div v-if="currentCard.notes" class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/80 p-3 sm:p-4 rounded-xl border border-slate-200/60 dark:border-slate-700 max-w-2xl text-center leading-relaxed">
-                {{ formatCardNotes(currentCard.notes) }}
+            <!-- Generic Non-Quran Flashcard Layout -->
+            <div v-else class="flex-1 min-h-0 flex flex-col items-center py-4 px-2 space-y-4 overflow-y-auto">
+              <div class="my-auto flex flex-col items-center space-y-4 w-full">
+                <div class="inline-block px-4 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-bold arabic-text border border-slate-200 dark:border-slate-700">
+                  سؤال: {{ currentCard.frontText }}
+                </div>
+
+                <div class="text-xl sm:text-2xl md:text-3xl font-bold text-slate-900 dark:text-white leading-relaxed text-center max-w-2xl whitespace-pre-wrap">
+                  {{ currentCard.backText }}
+                </div>
+
+                <div v-if="formatCardNotes(currentCard.notes)" class="text-xs sm:text-sm text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/80 p-3 sm:p-4 rounded-xl border border-slate-200/60 dark:border-slate-700 max-w-2xl text-center leading-relaxed">
+                  {{ formatCardNotes(currentCard.notes) }}
+                </div>
               </div>
             </div>
 
-            <div class="text-center pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-400">
+            <!-- Bottom Evaluation Hint (Fixed) -->
+            <div class="text-center pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-400 shrink-0">
               آیا این کارت را در حافظه داشتید؟ یکی از گزینه‌های زیر را انتخاب کنید:
             </div>
           </div>
@@ -756,43 +914,56 @@ onUnmounted(() => {
       v-model="isVersesModalOpen"
       :ui="{
         width: 'w-full sm:max-w-3xl md:max-w-4xl',
-        rounded: 'rounded-3xl',
-        padding: 'p-4 sm:p-6'
+        rounded: 'rounded-3xl'
       }"
     >
-      <div class="space-y-4">
+      <div class="flex flex-col max-h-[88vh] overflow-hidden bg-white dark:bg-slate-900 rounded-3xl">
         <!-- Modal Header -->
-        <div class="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-slate-800">
-          <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 shadow-2xs">
+        <div class="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-6 py-4 bg-slate-50/90 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 border border-amber-200/60 dark:border-amber-800/40">
               <UIcon name="i-heroicons-book-open" class="w-5 h-5" />
             </div>
-            <div>
+            <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="text-xs sm:text-sm text-slate-500 font-medium">آیات مرتبط با فعل:</span>
-                <span class="arabic-text text-amber-600 dark:text-amber-400 font-black text-xl sm:text-2xl">{{ activeVerseVerbTitle }}</span>
+                <template v-if="activeVerseFilterDerivative">
+                  <span class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-semibold">آیات قرآنی مشتق:</span>
+                  <span class="font-arabic text-red-600 dark:text-rose-400 font-extrabold text-xl sm:text-2xl leading-normal px-2.5 py-0.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/70 dark:border-rose-800/50">
+                    {{ activeVerseFilterDerivative }}
+                  </span>
+                  <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    از فعل <strong class="font-arabic text-sm">{{ activeVerseVerbTitle }}</strong>
+                  </span>
+                </template>
+                <template v-else>
+                  <span class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-semibold">آیات مرتبط با فعل:</span>
+                  <span class="font-arabic text-amber-700 dark:text-amber-300 font-extrabold text-xl sm:text-2xl leading-normal px-2.5 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/50">
+                    {{ activeVerseVerbTitle }}
+                  </span>
+                </template>
               </div>
-              <div class="flex items-center gap-2 mt-0.5 text-xs text-slate-400">
+              <div class="flex items-center gap-2 mt-1 text-xs text-slate-500 dark:text-slate-400">
                 <span v-if="isLoadingInitialVerses">در حال واکشی آیات از پایگاه داده قرآن...</span>
                 <span v-else>
-                  نمایش <strong class="text-slate-700 dark:text-slate-200 font-bold">{{ versesList.length }}</strong> از <strong class="text-amber-600 dark:text-amber-400 font-bold">{{ versesTotalCount }}</strong> آیه یافت‌شده در کل قرآن
+                  نمایش <strong class="text-slate-800 dark:text-slate-100 font-bold">{{ toPersianDigits(versesList.length) }}</strong> از <strong class="text-amber-600 dark:text-amber-400 font-bold">{{ toPersianDigits(versesTotalCount) }}</strong> آیه {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'یافت‌شده در کل قرآن' }}
                 </span>
               </div>
             </div>
           </div>
           <UButton
             color="gray"
-            variant="ghost"
+            variant="soft"
             icon="i-heroicons-x-mark"
             size="sm"
-            class="rounded-xl"
+            class="rounded-xl shrink-0"
+            title="بستن"
             @click="isVersesModalOpen = false"
           />
         </div>
 
         <!-- Modal Body (Scrollable Container with Infinite Scroll) -->
         <div
-          class="max-h-[68vh] overflow-y-auto space-y-3.5 pr-1 pl-1"
+          class="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4"
           @scroll="handleVersesModalScroll"
         >
           <!-- Initial Loading State -->
@@ -845,14 +1016,28 @@ onUnmounted(() => {
                 v-html="verseItem.verseHtml"
               />
 
+              <!-- Persian Word-by-Word Translation (Dr. Ali Shirvani) -->
+              <div
+                v-if="verseItem.shirvaniTranslation"
+                class="my-2 p-3 sm:p-3.5 bg-sky-50/75 dark:bg-sky-950/25 rounded-xl border border-sky-200/75 dark:border-sky-900/40 text-xs sm:text-sm"
+              >
+                <div class="flex items-center gap-1.5 font-bold text-sky-800 dark:text-sky-300 text-xs mb-1.5">
+                  <UIcon name="i-heroicons-language" class="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span>ترجمه واژه به واژه (دکتر علی شیروانی):</span>
+                </div>
+                <p class="text-slate-800 dark:text-slate-200 leading-relaxed font-sans text-justify text-xs sm:text-sm font-medium">
+                  {{ verseItem.shirvaniTranslation }}
+                </p>
+              </div>
+
               <!-- Persian Translation (Ayatollah Makarem Shirazi) -->
               <div
                 v-if="verseItem.makaremTranslation"
-                class="my-2.5 p-3 sm:p-3.5 bg-emerald-50/70 dark:bg-emerald-950/25 rounded-xl border border-emerald-200/70 dark:border-emerald-900/40 text-xs sm:text-sm"
+                class="my-2 p-3 sm:p-3.5 bg-emerald-50/70 dark:bg-emerald-950/25 rounded-xl border border-emerald-200/70 dark:border-emerald-900/40 text-xs sm:text-sm"
               >
                 <div class="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300 text-xs mb-1.5">
                   <UIcon name="i-heroicons-document-text" class="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>ترجمه قرآن (آیت‌الله مکارم شیرازی):</span>
+                  <span>ترجمه روان قرآن (آیت‌الله مکارم شیرازی):</span>
                 </div>
                 <p class="text-slate-800 dark:text-slate-200 leading-relaxed font-sans text-justify text-xs sm:text-sm font-medium">
                   {{ verseItem.makaremTranslation }}
@@ -894,8 +1079,8 @@ onUnmounted(() => {
               />
               <span class="text-[11px] text-slate-400">یا اسکرول کنید تا ۵۰ آیه بعدی خودکار اضافه شوند</span>
             </div>
-            <div v-else-if="versesList.length > 0" class="py-5 text-center text-xs text-slate-400 font-medium">
-              پایان تمام {{ versesTotalCount }} آیه یافت‌شده برای این فعل در قرآن کریم.
+            <div v-else-if="versesList.length > 0" class="py-4 text-center text-xs text-slate-400 font-medium">
+              پایان تمام {{ toPersianDigits(versesTotalCount) }} آیه یافت‌شده {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'برای این فعل در قرآن کریم' }}.
             </div>
           </div>
 
@@ -906,15 +1091,19 @@ onUnmounted(() => {
         </div>
 
         <!-- Modal Footer -->
-        <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-400">
-          <div>
-            مجموع کل: <strong class="text-slate-700 dark:text-slate-200">{{ versesTotalCount }}</strong> آیه در سراسر قرآن
+        <div class="shrink-0 px-4 sm:px-6 py-3.5 bg-slate-50/90 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-1.5">
+            <UIcon name="i-heroicons-information-circle" class="w-4 h-4 text-slate-400 shrink-0" />
+            <span>
+              مجموع کل: <strong class="text-slate-800 dark:text-slate-100">{{ toPersianDigits(versesTotalCount) }}</strong> آیه {{ activeVerseFilterDerivative ? 'برای این مشتق' : 'در سراسر قرآن' }}
+            </span>
           </div>
           <UButton
             color="gray"
-            variant="soft"
+            variant="solid"
             label="بستن پنجره"
             size="sm"
+            class="px-4 font-semibold rounded-xl"
             @click="isVersesModalOpen = false"
           />
         </div>

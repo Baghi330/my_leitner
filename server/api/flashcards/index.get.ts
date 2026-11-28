@@ -636,6 +636,143 @@ async function fetchQuranVersesFromCorpus(
   }
 }
 
+async function loadTranslationMapByKeys(tableName: string, ayahKeys: string[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>()
+  if (ayahKeys.length === 0) return result
+  try {
+    const placeholders = ayahKeys.map(() => '?').join(',')
+    const rows: Array<{ key: string; text: string }> = await prisma.$queryRawUnsafe(
+      `SELECT key, text FROM ${tableName} WHERE key IN (${placeholders})`,
+      ...ayahKeys
+    )
+    for (const row of rows) {
+      result.set(row.key, row.text.replace(/\[\s*⺜\s*/g, '[= ').replace(/⺜/g, '='))
+    }
+  } catch {
+    // در صورت عدم وجود جدول یا خطا
+  }
+  return result
+}
+
+async function attachQuranTranslations(verses: Array<any>): Promise<void> {
+  if (!verses || verses.length === 0) return
+
+  const missingMakarem = verses.filter((v) => !v.makaremTranslation)
+  const missingShirvani = verses.filter((v) => !v.shirvaniTranslation)
+  const locationsList = Array.from(new Set(verses.map((v) => v.location).filter(Boolean)))
+
+  const ayahKeys = Array.from(
+    new Set([...missingMakarem, ...missingShirvani].map((v) => `${v.surahNumber}:${v.ayahNumber}`))
+  )
+
+  const [makaremMap, shirvaniMap, wordMeaningMap] = await Promise.all([
+    missingMakarem.length > 0 ? loadTranslationMapByKeys('QuranTranslation', ayahKeys) : Promise.resolve(new Map()),
+    missingShirvani.length > 0 ? loadTranslationMapByKeys('QuranShirvaniTranslation', ayahKeys) : Promise.resolve(new Map()),
+    (async () => {
+      const map = new Map<string, string>()
+      if (locationsList.length === 0) return map
+      try {
+        const placeholders = locationsList.map(() => '?').join(',')
+        const rows: Array<{ location: string; persianMeaning: string }> = await prisma.$queryRawUnsafe(
+          `SELECT location, persianMeaning FROM QuranWordTranslation WHERE location IN (${placeholders})`,
+          ...locationsList
+        )
+        for (const row of rows) {
+          if (row.persianMeaning) map.set(row.location, row.persianMeaning)
+        }
+      } catch {
+        // جدول کلمه به کلمه در صورت عدم وجود نادیده گرفته شود
+      }
+      return map
+    })()
+  ])
+
+  for (const verseItem of verses) {
+    const ayahKey = `${verseItem.surahNumber}:${verseItem.ayahNumber}`
+    if (!verseItem.makaremTranslation && makaremMap.has(ayahKey)) {
+      verseItem.makaremTranslation = makaremMap.get(ayahKey) || ''
+    }
+    if (!verseItem.shirvaniTranslation && shirvaniMap.has(ayahKey)) {
+      verseItem.shirvaniTranslation = shirvaniMap.get(ayahKey) || ''
+    }
+    if (verseItem.location && wordMeaningMap.has(verseItem.location) && !verseItem.persianMeaning) {
+      verseItem.persianMeaning = wordMeaningMap.get(verseItem.location) || ''
+    }
+  }
+}
+
+async function getFilteredVersesByDerivative(
+  searchVersesUrl: string,
+  filterDerivative: string,
+  requestedPage: number,
+  basePersianMeaning: string
+) {
+  const derivativeCacheKey = `${searchVersesUrl}:derivative=${filterDerivative}:page=${requestedPage}`
+  if (MEMORY_VERSE_CACHE.has(derivativeCacheKey)) {
+    const cachedDerivativeResult = MEMORY_VERSE_CACHE.get(derivativeCacheKey)
+    if (cachedDerivativeResult?.verses) {
+      await attachQuranTranslations(cachedDerivativeResult.verses)
+    }
+    return cachedDerivativeResult
+  }
+
+  let allVerses: Array<any> = []
+  try {
+    const cachedPages: Array<{ cacheKey: string; dataJson: string }> = await prisma.$queryRawUnsafe(
+      'SELECT cacheKey, dataJson FROM QuranVerseCache WHERE cacheKey LIKE ?',
+      `${searchVersesUrl}:page=%`
+    )
+    if (cachedPages && cachedPages.length > 0) {
+      cachedPages.sort((a, b) => {
+        const pageA = Number.parseInt(a.cacheKey.split(':page=').pop() || '1', 10)
+        const pageB = Number.parseInt(b.cacheKey.split(':page=').pop() || '1', 10)
+        return pageA - pageB
+      })
+      for (const row of cachedPages) {
+        try {
+          const parsed = JSON.parse(row.dataJson)
+          if (Array.isArray(parsed?.verses)) {
+            allVerses.push(...parsed.verses)
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+    }
+  } catch {
+    // fallback below if cache query fails
+  }
+
+  if (allVerses.length === 0) {
+    const firstPage = await fetchQuranVersesFromCorpus(searchVersesUrl, 1, basePersianMeaning)
+    allVerses.push(...(firstPage.verses || []))
+  }
+
+  const normalizedTarget = filterDerivative.trim()
+  const matchingVerses = allVerses.filter((verseItem) => {
+    const auuMatch = /<span class="auu">([^<]+)<\/span>/i.exec(verseItem.verseHtml || '')
+    const highlightedWord = auuMatch ? auuMatch[1].trim() : ''
+    return highlightedWord === normalizedTarget
+  })
+
+  const totalCount = matchingVerses.length
+  const totalPages = Math.max(1, Math.ceil(totalCount / 50))
+  const startIndex = (requestedPage - 1) * 50
+  const paginatedVerses = matchingVerses.slice(startIndex, startIndex + 50)
+
+  await attachQuranTranslations(paginatedVerses)
+
+  const result = {
+    verses: paginatedVerses,
+    totalCount,
+    totalPages,
+    currentPage: requestedPage,
+    hasMore: requestedPage < totalPages
+  }
+  MEMORY_VERSE_CACHE.set(derivativeCacheKey, result)
+  return result
+}
+
 export default defineEventHandler(async (event) => {
   const currentUser = await requireAuthenticatedUser(event)
   const queryParameters = getQuery(event)
@@ -645,12 +782,21 @@ export default defineEventHandler(async (event) => {
   if (requestedSearchVersesUrl) {
     const requestedPage = queryParameters.searchPage ? Math.max(1, Number.parseInt(queryParameters.searchPage as string, 10)) : 1
     const basePersianMeaning = (queryParameters.verbPersianMeaning as string || '').trim()
+    const filterDerivative = (queryParameters.filterDerivative as string || '').trim()
+
+    if (filterDerivative) {
+      return await getFilteredVersesByDerivative(requestedSearchVersesUrl, filterDerivative, requestedPage, basePersianMeaning)
+    }
 
     const cacheKey = `${requestedSearchVersesUrl}:page=${requestedPage}`
 
     // لایه ۱: کش در حافظه رم (پاسخ آنی در کمتر از ۰.۱ میلی‌ثانیه)
     if (MEMORY_VERSE_CACHE.has(cacheKey)) {
-      return MEMORY_VERSE_CACHE.get(cacheKey)
+      const cachedMem = MEMORY_VERSE_CACHE.get(cacheKey)
+      if (cachedMem?.verses?.some((v: any) => !v.makaremTranslation || !v.shirvaniTranslation)) {
+        await attachQuranTranslations(cachedMem.verses)
+      }
+      return cachedMem
     }
 
     // لایه ۲: کش پایگاه‌داده اسکیولایت (پاسخ بسیار سریع در ۱ میلی‌ثانیه بدون نیاز به شبکه)
@@ -661,6 +807,9 @@ export default defineEventHandler(async (event) => {
       )
       if (cachedRows && cachedRows.length > 0 && cachedRows[0].dataJson) {
         const parsed = JSON.parse(cachedRows[0].dataJson)
+        if (Array.isArray(parsed?.verses)) {
+          await attachQuranTranslations(parsed.verses)
+        }
         MEMORY_VERSE_CACHE.set(cacheKey, parsed)
         return parsed
       }
@@ -670,27 +819,9 @@ export default defineEventHandler(async (event) => {
 
     const searchResults = await fetchQuranVersesFromCorpus(requestedSearchVersesUrl, requestedPage, basePersianMeaning)
 
-    // تطبیق ترجمه فارسی قرآن اثر آیت‌الله ناصر مکارم شیرازی بر اساس شماره سوره و آیه برای نمایش در زیر آیه
+    // تطبیق ترجمه‌های فارسی (مکارم شیرازی و دکتر علی شیروانی) بر اساس شماره سوره و آیه
     if (searchResults.verses && searchResults.verses.length > 0) {
-      const ayahKeys = Array.from(new Set(searchResults.verses.map((verseItem) => `${verseItem.surahNumber}:${verseItem.ayahNumber}`)))
-      if (ayahKeys.length > 0) {
-        try {
-          const placeholders = ayahKeys.map(() => '?').join(',')
-          const translationRows: Array<{ key: string, text: string }> = await prisma.$queryRawUnsafe(
-            `SELECT key, text FROM QuranTranslation WHERE key IN (${placeholders})`,
-            ...ayahKeys
-          )
-          const translationMap = new Map<string, string>()
-          for (const row of translationRows) {
-            translationMap.set(row.key, row.text)
-          }
-          for (const verseItem of searchResults.verses as any[]) {
-            verseItem.makaremTranslation = translationMap.get(`${verseItem.surahNumber}:${verseItem.ayahNumber}`) || ''
-          }
-        } catch {
-          // در صورت بروز خطا در دسترسی به جدول ترجمه
-        }
-      }
+      await attachQuranTranslations(searchResults.verses)
     }
 
     // ذخیره در هر دو لایه کش برای درخواست‌های بعدی
