@@ -98,13 +98,26 @@ export default defineEventHandler(async (event) => {
     ? Math.round((totalCorrectAnswers / totalReviewsCount) * 100)
     : 100
 
-  const dailyActivityChartData = Array.from(dailyActivityMap.entries()).map(([dateStr, counts]) => ({
-    date: dateStr,
-    label: dayjs(dateStr).format('M/D'),
-    totalReviews: counts.correct + counts.incorrect,
-    correctCount: counts.correct,
-    incorrectCount: counts.incorrect
-  }))
+  const dailyActivityChartData = Array.from(dailyActivityMap.entries()).map(([dateStr, counts]) => {
+    let jalaliDateLabel = dateStr
+    try {
+      jalaliDateLabel = new Intl.DateTimeFormat('fa-IR', {
+        calendar: 'persian',
+        month: 'short',
+        day: 'numeric'
+      }).format(new Date(dateStr))
+    } catch {
+      jalaliDateLabel = dayjs(dateStr).format('M/D')
+    }
+
+    return {
+      date: dateStr,
+      label: jalaliDateLabel,
+      totalReviews: counts.correct + counts.incorrect,
+      correctCount: counts.correct,
+      incorrectCount: counts.incorrect
+    }
+  })
 
   // 3. Calculate streak (consecutive study days)
   const allHistoriesDates = await prisma.reviewHistory.findMany({

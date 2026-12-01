@@ -12,6 +12,18 @@ export const DEFAULT_LEITNER_CONFIGURATION: LeitnerSettingsConfiguration = {
   dailyNewCardsLimit: 10
 }
 
+export const BOX_ORDINAL_NAMES: Record<number, string> = {
+  1: 'جعبه اول',
+  2: 'جعبه دوم',
+  3: 'جعبه سوم',
+  4: 'جعبه چهارم',
+  5: 'جعبه پنجم'
+}
+
+export function getBoxOrdinalTitle(boxNumber: number): string {
+  return BOX_ORDINAL_NAMES[boxNumber] || `جعبه شماره ${boxNumber}`
+}
+
 export function parseIntervalsConfiguration(intervalsString?: string): number[] {
   if (!intervalsString) {
     return [...DEFAULT_LEITNER_CONFIGURATION.boxIntervalsInDays]

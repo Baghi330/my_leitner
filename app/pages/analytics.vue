@@ -1,5 +1,64 @@
 <script setup lang="ts">
-const { data: analyticsData } = await useFetch('/api/analytics/summary')
+const { uepGetDataSearch } = useElpService()
+
+const { data: analyticsData } = await useAsyncData('elp-analytics-summary', async () => {
+  const [aggRes, reviewedRes] = await Promise.all([
+    uepGetDataSearch({
+      index_key: 'qucard',
+      limit: 0,
+      aggregations: { current_box: 10, is_learned: 5, is_new_card: 5 },
+    }),
+    uepGetDataSearch({
+      index_key: 'qucard',
+      limit: 200,
+      filters: { f_new: "false" },
+    }),
+  ])
+
+  const totalCardsCount = aggRes?.hits?.total?.value || 0
+  const learnedBucket = (aggRes?.aggregations?.is_learned?.buckets || []).find(
+    (b: any) => b.key_as_string === 'true' || b.key === 1 || b.key === true,
+  )
+  const newBucket = (aggRes?.aggregations?.is_new_card?.buckets || []).find(
+    (b: any) => b.key_as_string === 'true' || b.key === 1 || b.key === true,
+  )
+  const learnedCardsCount = learnedBucket?.doc_count || 0
+  const newCardsCount = newBucket?.doc_count || 0
+  const readyForReviewTodayCount = Math.max(0, totalCardsCount - learnedCardsCount)
+  const learningCardsCount = Math.max(0, totalCardsCount - learnedCardsCount - newCardsCount)
+
+  const boxDistribution: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+  for (const b of aggRes?.aggregations?.current_box?.buckets || []) {
+    const num = Number(b.key)
+    if (num >= 1 && num <= 5) boxDistribution[num] = b.doc_count || 0
+  }
+
+  let totalCorrect = 0
+  let totalIncorrect = 0
+  for (const h of reviewedRes?.hits?.hits || []) {
+    totalCorrect += Number(h?._source?.total_correct_count) || 0
+    totalIncorrect += Number(h?._source?.total_incorrect_count) || 0
+  }
+  const totalReviews = totalCorrect + totalIncorrect
+  const successRatePercentage = totalReviews > 0 ? Math.round((totalCorrect / totalReviews) * 100) : 100
+  const overallProgressPercentage = totalCardsCount > 0 ? Math.round((learnedCardsCount / totalCardsCount) * 100) : 0
+
+  return {
+    totalCardsCount,
+    readyForReviewTodayCount,
+    newCardsCount,
+    learnedCardsCount,
+    learningCardsCount,
+    overdueCardsCount: readyForReviewTodayCount,
+    overallProgressPercentage,
+    successRatePercentage,
+    streakDaysCount: totalReviews > 0 ? 1 : 0,
+    boxDistribution,
+    dailyActivity: [],
+  }
+})
+
+const BOX_ORDINAL_NAMES = ['جعبه اول', 'جعبه دوم', 'جعبه سوم', 'جعبه چهارم', 'جعبه پنجم']
 
 const summary = computed(() => analyticsData.value || {
   totalCardsCount: 0,
@@ -59,7 +118,7 @@ const summary = computed(() => analyticsData.value || {
           <UIcon name="i-heroicons-academic-cap" class="w-5 h-5 text-purple-500" />
         </div>
         <div class="text-2xl font-black text-purple-600">{{ summary.learnedCardsCount }}</div>
-        <span class="text-[11px] text-slate-400">جعبه ۵ لایتنر</span>
+        <span class="text-[11px] text-slate-400">جعبه پنجم لایتنر</span>
       </div>
     </div>
 
@@ -131,7 +190,7 @@ const summary = computed(() => analyticsData.value || {
           class="space-y-1 text-xs"
         >
           <div class="flex items-center justify-between text-slate-600 dark:text-slate-300">
-            <span>جعبه شماره {{ boxIndex }}</span>
+            <span>{{ BOX_ORDINAL_NAMES[boxIndex - 1] }}</span>
             <span class="font-bold">
               {{ summary.boxDistribution[boxIndex] || 0 }} کارت
               ({{ summary.totalCardsCount > 0 ? Math.round(((summary.boxDistribution[boxIndex] || 0) / summary.totalCardsCount) * 100) : 0 }}%)

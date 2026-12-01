@@ -1,8 +1,89 @@
 <script setup lang="ts">
+import * as XLSX from 'xlsx'
+
 const route = useRoute()
 const toast = useToast()
+const { uepGetDataSearch, uepAddDocument } = useElpService()
 
-const { data: decksData } = await useFetch('/api/decks')
+const allParsedRows = ref<Record<string, string>[]>([])
+
+function getLocalCustomDecks(): Record<string, any> {
+  if (import.meta.client) {
+    try {
+      const raw = localStorage.getItem('leitner_custom_decks')
+      if (raw) return JSON.parse(raw)
+    } catch {}
+  }
+  return {}
+}
+
+function saveLocalCustomDecks(decksMap: Record<string, any>): void {
+  if (import.meta.client) {
+    localStorage.setItem('leitner_custom_decks', JSON.stringify(decksMap))
+  }
+}
+
+const { data: decksData, refresh: refreshDecks } = await useAsyncData('elp-import-decks', async () => {
+  const res = await uepGetDataSearch({
+    index_key: 'qucard',
+    limit: 0,
+    aggregations: { deck_id: 50 },
+  })
+  const customDecks = getLocalCustomDecks()
+  const decks = await Promise.all(
+    (res?.aggregations?.deck_id?.buckets || []).map(async (b: any) => {
+      const sampleRes = await uepGetDataSearch({ index_key: 'qucard', limit: 1, filters: { f_deck: b.key } })
+      const sampleSrc = sampleRes?.hits?.hits?.[0]?._source || {}
+      const custom = customDecks[b.key] || {}
+      return {
+        id: b.key,
+        title: custom.title || sampleSrc.deck_title || 'دسته فلش‌کارت',
+      }
+    }),
+  )
+  const existingIds = new Set(decks.map((d: any) => d.id))
+  for (const [customId, customData] of Object.entries(customDecks)) {
+    if (!existingIds.has(customId) && !(customData as any)._deleted) {
+      decks.push({
+        id: customId,
+        title: (customData as any).title || 'دسته جدید',
+      })
+    }
+  }
+  return { decks }
+})
+
+const isCreatingNewDeck = ref(false)
+const newDeckTitleInput = ref('')
+const newDeckColorInput = ref('#4f46e5')
+const deckColorPalette = ['#4f46e5', '#2563eb', '#0d9488', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777']
+
+async function handleCreateNewDeckInline(): Promise<void> {
+  const title = newDeckTitleInput.value.trim()
+  if (!title) {
+    toast.add({ title: 'خطا', description: 'نام دسته جدید را وارد کنید.', color: 'red' })
+    return
+  }
+  const customDecks = getLocalCustomDecks()
+  const newDeckId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+  customDecks[newDeckId] = {
+    title,
+    description: 'ساخته‌شده در صفحه ورود اکسل',
+    color: newDeckColorInput.value,
+    icon: 'layers',
+    createdAt: new Date().toISOString(),
+  }
+  saveLocalCustomDecks(customDecks)
+  await refreshDecks()
+  selectedDeckId.value = newDeckId
+  newDeckTitleInput.value = ''
+  isCreatingNewDeck.value = false
+  toast.add({ title: 'ساخته شد', description: `دسته «${title}» ایجاد و انتخاب شد.`, color: 'green' })
+}
+
+onMounted(() => {
+  refreshDecks()
+})
 
 // Wizard steps: 1 (Select File), 2 (Mapping & Preview), 3 (Success)
 const currentStepNumber = ref<1 | 2 | 3>(1)
@@ -119,16 +200,48 @@ async function processSelectedFile(file: File, targetSheet?: string): Promise<vo
   isUploading.value = true
 
   try {
-    const formData = new FormData()
-    formData.append('file', file)
-    if (targetSheet) {
-      formData.append('sheetName', targetSheet)
+    const buffer = await file.arrayBuffer()
+    let workbook: XLSX.WorkBook
+    if (fileExtension === '.csv' || fileExtension === '.tsv' || fileExtension === '.txt') {
+      let text = new TextDecoder('utf-8', { fatal: false }).decode(buffer)
+      if (text.includes('\uFFFD')) {
+        text = new TextDecoder('windows-1256').decode(buffer)
+      }
+      workbook = XLSX.read(text, { type: 'string', raw: true })
+    } else {
+      workbook = XLSX.read(buffer, { type: 'array' })
     }
 
-    const response = await $fetch<any>('/api/imports/parse', {
-      method: 'POST',
-      body: formData
+    const sheetNames = workbook.SheetNames || []
+    if (sheetNames.length === 0) {
+      throw new Error('فایل اکسل خالی است یا هیچ برگه‌ای ندارد.')
+    }
+
+    const chosenSheetName = targetSheet && sheetNames.includes(targetSheet) ? targetSheet : sheetNames[0]
+    const worksheet = workbook.Sheets[chosenSheetName]
+    const jsonRows = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { defval: '' })
+
+    const normalizedRows = jsonRows.map((row) => {
+      const cleanRow: Record<string, string> = {}
+      for (const [k, v] of Object.entries(row)) {
+        cleanRow[String(k).trim()] = v !== null && v !== undefined ? String(v).trim() : ''
+      }
+      return cleanRow
     })
+    allParsedRows.value = normalizedRows
+
+    const headersList = normalizedRows.length > 0 ? Object.keys(normalizedRows[0]) : []
+    const response = {
+      fileName: file.name,
+      fileSize: file.size,
+      sheetNames,
+      selectedSheet: {
+        sheetName: chosenSheetName,
+        totalRowsCount: normalizedRows.length,
+        headersList,
+        previewRowsList: normalizedRows.slice(0, 20),
+      },
+    }
 
     uploadedFileInfo.value = response
     selectedSheetName.value = response.selectedSheet?.sheetName || response.sheetNames?.[0] || ''
@@ -202,25 +315,89 @@ async function handleExecuteFinalImport(): Promise<void> {
   isExecutingImport.value = true
 
   try {
-    const formData = new FormData()
-    formData.append('file', selectedFile.value)
-    formData.append('deckId', selectedDeckId.value)
-    formData.append('sheetName', selectedSheetName.value)
-    formData.append('frontColumn', frontColumnName.value)
-    formData.append('backColumn', backColumnName.value)
-    formData.append('notesColumn', notesColumnName.value)
-    formData.append('skipDuplicates', String(skipDuplicateCards.value))
+    const selectedDeckObj = (decksData.value?.decks || []).find((d: any) => d.id === selectedDeckId.value)
+    const deckTitle = selectedDeckObj?.title || ''
 
-    const importResponse = await $fetch<any>('/api/imports/execute', {
-      method: 'POST',
-      body: formData
-    })
+    const existingVerbsSet = new Set<string>()
+    if (skipDuplicateCards.value) {
+      const existingRes = await uepGetDataSearch({
+        index_key: 'qucard',
+        filters: { f_deck: selectedDeckId.value },
+        limit: 5000,
+      })
+      for (const h of existingRes?.hits?.hits || []) {
+        const v = (h?._source?.verb || '').trim()
+        if (v) existingVerbsSet.add(v)
+      }
+    }
+
+    let importedCount = 0
+    let skippedDuplicatesCount = 0
+    let failedRowsCount = 0
+    const nowIso = new Date().toISOString()
+
+    for (const row of allParsedRows.value) {
+      const frontText = (row[frontColumnName.value] || '').trim()
+      const backText = (row[backColumnName.value] || '').trim()
+      const notesVal = notesColumnName.value !== 'none' ? (row[notesColumnName.value] || '').trim() : ''
+
+      if (!frontText || !backText) {
+        failedRowsCount += 1
+        continue
+      }
+
+      if (skipDuplicateCards.value && existingVerbsSet.has(frontText)) {
+        skippedDuplicatesCount += 1
+        continue
+      }
+
+      const newId = crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : `${Date.now()}_${importedCount}`
+      const doc = {
+        id: newId,
+        deck_id: selectedDeckId.value,
+        deck_title: deckTitle,
+        verb: frontText,
+        root: '',
+        form: '',
+        frequency: 0,
+        persian_meaning: backText,
+        english_meaning: '',
+        search_url: '',
+        derivatives: [],
+        tags: notesVal ? [notesVal] : [],
+        current_box: 1,
+        next_review_date: nowIso,
+        last_reviewed_at: null,
+        consecutive_correct_count: 0,
+        total_correct_count: 0,
+        total_incorrect_count: 0,
+        is_learned: false,
+        is_new_card: true,
+        sort_order: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
+
+      const res = await uepAddDocument(doc, 'qucard', false)
+      if (res) {
+        importedCount += 1
+        existingVerbsSet.add(frontText)
+      } else {
+        failedRowsCount += 1
+      }
+    }
+
+    const importResponse = {
+      importedCount,
+      skippedDuplicatesCount,
+      failedRowsCount,
+    }
 
     importExecutionResult.value = importResponse
     currentStepNumber.value = 3
     toast.add({
       title: 'موفقیت‌آمیز',
-      description: `${importResponse.importedCount} کارت با موفقیت وارد جعبه ۱ شدند.`,
+      description: `${importResponse.importedCount} کارت با موفقیت وارد جعبه اول شدند.`,
       color: 'green'
     })
   } catch (error: any) {
@@ -358,11 +535,61 @@ function resetImportWizard(): void {
           />
         </div>
 
-        <!-- Target Deck Selection (Nuxt UI USelect) -->
+        <!-- Target Deck Selection (Nuxt UI USelect) + Inline New Deck Creation -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div class="space-y-1">
-            <label class="block text-xs font-medium text-slate-700 dark:text-slate-300">انتخاب دسته مقصد *</label>
-            <div v-if="availableDecksOptions.length > 0">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300">انتخاب دسته مقصد *</label>
+              <UButton
+                v-if="!isCreatingNewDeck"
+                size="2xs"
+                color="indigo"
+                variant="soft"
+                icon="i-heroicons-plus"
+                label="ساخت دسته جدید"
+                @click="isCreatingNewDeck = true"
+              />
+            </div>
+
+            <div v-if="isCreatingNewDeck" class="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5">
+              <UInput
+                v-model="newDeckTitleInput"
+                size="sm"
+                placeholder="نام دسته جدید (مثلاً: لغات سوره بقره)..."
+                @keyup.enter="handleCreateNewDeckInline"
+              />
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5">
+                  <button
+                    v-for="c in deckColorPalette"
+                    :key="c"
+                    type="button"
+                    class="w-5 h-5 rounded-full transition-transform"
+                    :class="[newDeckColorInput === c ? 'ring-2 ring-offset-1 ring-slate-700 scale-110' : 'opacity-75 hover:opacity-100']"
+                    :style="{ backgroundColor: c }"
+                    @click="newDeckColorInput = c"
+                  />
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <UButton
+                    size="xs"
+                    color="gray"
+                    variant="ghost"
+                    label="انصراف"
+                    @click="isCreatingNewDeck = false"
+                  />
+                  <UButton
+                    size="xs"
+                    color="indigo"
+                    icon="i-heroicons-check"
+                    label="ثبت دسته"
+                    @click="handleCreateNewDeckInline"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="availableDecksOptions.length > 0">
               <USelect
                 v-model="selectedDeckId"
                 :options="availableDecksOptions"
@@ -371,9 +598,8 @@ function resetImportWizard(): void {
                 class="w-full"
               />
             </div>
-            <div v-else class="text-xs text-amber-600 flex items-center gap-1 pt-1">
-              <span>دسته‌ای وجود ندارد.</span>
-              <NuxtLink to="/decks" class="underline font-bold">ابتدا یک دسته بسازید</NuxtLink>
+            <div v-else class="text-xs text-amber-600 flex items-center gap-2 pt-1">
+              <span>دسته‌ای وجود ندارد. از دکمه «ساخت دسته جدید» استفاده کنید.</span>
             </div>
           </div>
 
@@ -476,7 +702,7 @@ function resetImportWizard(): void {
             size="lg"
             icon="i-heroicons-arrow-up-tray"
             :loading="isExecutingImport"
-            label="وارد کردن فلش‌کارت‌ها به جعبه ۱"
+            label="وارد کردن فلش‌کارت‌ها به جعبه اول"
             @click="handleExecuteFinalImport"
           />
         </div>
@@ -491,7 +717,7 @@ function resetImportWizard(): void {
 
       <div>
         <h3 class="text-2xl font-black text-slate-900 dark:text-white">ورود کارت‌ها با موفقیت انجام شد</h3>
-        <p class="text-xs sm:text-sm text-slate-500 mt-1">تمام کارت‌های واردشده در جعبه ۱ قرار گرفتند و آماده مطالعه هستند.</p>
+        <p class="text-xs sm:text-sm text-slate-500 mt-1">تمام کارت‌های واردشده در جعبه اول قرار گرفتند و آماده مطالعه هستند.</p>
       </div>
 
       <div class="grid grid-cols-3 gap-3 max-w-md mx-auto">

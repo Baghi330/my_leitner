@@ -773,16 +773,149 @@ async function getFilteredVersesByDerivative(
   return result
 }
 
+async function getVersesFromDatabaseByCard(
+  cardId: string,
+  filterDerivative: string,
+  requestedPage: number,
+  basePersianMeaning: string
+) {
+  try {
+    const targetCard = await prisma.flashcard.findUnique({ where: { id: cardId } })
+    if (!targetCard || !targetCard.notes) return null
+
+    const parsedNotes = JSON.parse(targetCard.notes)
+    let targetVersesList: string[] = []
+    const highlightTargetWord = filterDerivative.trim()
+    let derivativeTranslation = ''
+
+    if (filterDerivative && Array.isArray(parsedNotes.derivatives)) {
+      const d = parsedNotes.derivatives.find(
+        (item: any) => (item.arabic || '').trim() === filterDerivative.trim()
+      )
+      if (d) {
+        targetVersesList = Array.isArray(d.verses) ? d.verses : []
+        derivativeTranslation = d.persian || ''
+      }
+    } else if (Array.isArray(parsedNotes.derivatives)) {
+      for (const d of parsedNotes.derivatives) {
+        if (Array.isArray(d.verses)) {
+          for (const vKey of d.verses) {
+            if (!targetVersesList.includes(vKey)) {
+              targetVersesList.push(vKey)
+            }
+          }
+        }
+      }
+    }
+
+    if (targetVersesList.length === 0) return null
+
+    const totalCount = targetVersesList.length
+    const totalPages = Math.max(1, Math.ceil(totalCount / 50))
+    const startIndex = (requestedPage - 1) * 50
+    const pageVersesKeys = targetVersesList.slice(startIndex, startIndex + 50)
+
+    const verses: Array<any> = []
+
+    for (const vKey of pageVersesKeys) {
+      const parts = vKey.split(':').map(Number)
+      if (parts.length < 2) continue
+      const [surahNum, ayahNum] = parts
+
+      const wordsRows: Array<{ position: number; textUthmani: string; persianMeaning: string }> =
+        await prisma.$queryRawUnsafe(
+          'SELECT position, textUthmani, persianMeaning FROM QuranWordTranslation WHERE surah = ? AND ayah = ? ORDER BY position',
+          surahNum,
+          ayahNum
+        )
+
+      let verseHtml = ''
+      let matchedWordMeaning = ''
+      let matchedLocation = ''
+
+      if (wordsRows.length > 0) {
+        const htmlParts: string[] = []
+        let hasHighlighted = false
+
+        for (const w of wordsRows) {
+          const cleanUthmani = w.textUthmani.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+          const cleanTarget = highlightTargetWord.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '')
+
+          if (
+            !hasHighlighted &&
+            cleanTarget &&
+            (cleanUthmani.includes(cleanTarget) || cleanTarget.includes(cleanUthmani))
+          ) {
+            htmlParts.push(`<span class="auu">${w.textUthmani}</span>`)
+            matchedWordMeaning = w.persianMeaning || ''
+            matchedLocation = `${surahNum}:${ayahNum}:${w.position}`
+            hasHighlighted = true
+          } else {
+            htmlParts.push(w.textUthmani)
+          }
+        }
+        verseHtml = htmlParts.join(' ')
+      } else {
+        verseHtml = `آیه ${ayahNum} از سوره ${surahNum}`
+      }
+
+      const surahName = SURAH_NAMES_PERSIAN[surahNum] || `سوره ${surahNum}`
+
+      verses.push({
+        location: matchedLocation || `${surahNum}:${ayahNum}`,
+        surahNumber: surahNum,
+        surahName,
+        ayahNumber: ayahNum,
+        transliteration: '',
+        englishMeaning: '',
+        persianMeaning: derivativeTranslation || matchedWordMeaning || basePersianMeaning || '',
+        verseHtml,
+        addressText: `سوره ${surahName}، آیه ${ayahNum}`
+      })
+    }
+
+    await attachQuranTranslations(verses)
+
+    return {
+      verses,
+      totalCount,
+      totalPages,
+      currentPage: requestedPage,
+      hasMore: requestedPage < totalPages
+    }
+  } catch {
+    return null
+  }
+}
+
 export default defineEventHandler(async (event) => {
   const currentUser = await requireAuthenticatedUser(event)
   const queryParameters = getQuery(event)
 
   // درخواست اختصاصی استخراج آیات مرتبط با فعل (همراه با صفحه‌بندی ۵۰ تایی و ترجمه فارسی)
   const requestedSearchVersesUrl = queryParameters.searchVersesUrl as string | undefined
-  if (requestedSearchVersesUrl) {
+  const requestedCardId = queryParameters.cardId as string | undefined
+
+  if (requestedCardId || requestedSearchVersesUrl) {
     const requestedPage = queryParameters.searchPage ? Math.max(1, Number.parseInt(queryParameters.searchPage as string, 10)) : 1
     const basePersianMeaning = (queryParameters.verbPersianMeaning as string || '').trim()
     const filterDerivative = (queryParameters.filterDerivative as string || '').trim()
+
+    if (requestedCardId) {
+      const localResult = await getVersesFromDatabaseByCard(
+        requestedCardId,
+        filterDerivative,
+        requestedPage,
+        basePersianMeaning
+      )
+      if (localResult) {
+        return localResult
+      }
+    }
+
+    if (!requestedSearchVersesUrl) {
+      return { verses: [], totalCount: 0, totalPages: 1, currentPage: 1, hasMore: false }
+    }
 
     if (filterDerivative) {
       return await getFilteredVersesByDerivative(requestedSearchVersesUrl, filterDerivative, requestedPage, basePersianMeaning)

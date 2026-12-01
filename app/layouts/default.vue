@@ -29,6 +29,7 @@ const navigationItemsList = [
   { label: 'داشبورد', to: '/dashboard', icon: 'i-heroicons-home' },
   { label: 'جعبه‌ها', to: '/boxes', icon: 'i-heroicons-squares-2x2' },
   { label: 'مطالعه', to: '/study', icon: 'i-heroicons-academic-cap' },
+  { label: 'بازی', to: '/games', icon: 'i-heroicons-puzzle-piece' },
   { label: 'دسته‌ها', to: '/decks', icon: 'i-heroicons-folder' },
   { label: 'ورود اکسل', to: '/import', icon: 'i-heroicons-arrow-up-tray' },
   { label: 'آمار', to: '/analytics', icon: 'i-heroicons-chart-bar' },

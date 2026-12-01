@@ -9,6 +9,14 @@ export default defineNuxtConfig({
     '@nuxt/ui',
     '@vueuse/nuxt'
   ],
+  runtimeConfig: {
+    public: {
+      NUXT_PUBLIC_BASE_URL: process.env.NUXT_PUBLIC_BASE_URL || 'http://192.168.23.102:92/',
+      NUXT_PUBLIC_API_NAME: process.env.NUXT_PUBLIC_API_NAME || 'api',
+      NUXT_PUBLIC_SYSTEM: process.env.NUXT_PUBLIC_SYSTEM || 'leitner',
+      NUXT_PUBLIC_INDEX_KEY: process.env.NUXT_PUBLIC_INDEX_KEY || 'qucard',
+    }
+  },
   css: [
     '~/assets/css/main.css'
   ],

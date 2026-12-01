@@ -13,7 +13,7 @@ body {
   padding: 0;
   background-color: #f8fafc;
   color: #0f172a;
-  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 .dark body {
@@ -21,56 +21,40 @@ body {
   color: #f1f5f9;
 }
 
-/* 3D Flashcard Flip Effect - Fixed Backface Z-fighting & Ghosting */
-.card-perspective {
-  perspective: 1200px;
+/* Flashcard Flip Effect with Crystal-Clear Pixel-Perfect Text Rendering */
+@keyframes studyCardFlipIn {
+  0% {
+    transform: perspective(1000px) rotateY(-70deg);
+    opacity: 0.3;
+  }
+  100% {
+    transform: perspective(1000px) rotateY(0deg);
+    opacity: 1;
+  }
 }
 
-.card-inner-flip {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-  transform-style: preserve-3d;
+@keyframes studyCardAppear {
+  0% {
+    opacity: 0.6;
+    transform: scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
-.card-inner-flip.is-flipped {
-  transform: rotateY(180deg);
+.study-card-flip-in {
+  animation: studyCardFlipIn 0.28s ease-out;
 }
 
-.card-face {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  -webkit-backface-visibility: hidden !important;
-  backface-visibility: hidden !important;
-  transform-style: preserve-3d;
-  background-color: #ffffff;
+.study-card-appear {
+  animation: studyCardAppear 0.2s ease-out;
 }
 
-.dark .card-face {
-  background-color: #0f172a;
-}
-
-.card-face-front {
-  transform: rotateY(0deg) translateZ(2px);
-  z-index: 2;
-}
-
-.card-face-back {
-  transform: rotateY(180deg) translateZ(2px);
-  z-index: 1;
-}
-
-.card-inner-flip.is-flipped .card-face-front {
-  z-index: 1;
-  pointer-events: none;
-}
-
-.card-inner-flip.is-flipped .card-face-back {
-  z-index: 3;
-  pointer-events: auto;
+.study-card-face {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: subpixel-antialiased;
 }
 
 /* Arabic typography support */

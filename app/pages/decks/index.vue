@@ -1,6 +1,96 @@
 <script setup lang="ts">
 const toast = useToast()
-const { data: decksData, refresh: refreshDecks, status: decksFetchStatus } = await useFetch('/api/decks')
+const { uepGetDataSearch } = useElpService()
+
+const KNOWN_DECKS: Record<string, { title: string; description: string; color: string; icon: string }> = {
+  '51873082-db0a-43fb-a5d0-01539c889b32': {
+    title: 'اسماء قران',
+    description: 'مجموعه کامل اسماء قرآن کریم با ریشه، تعداد تکرار، معانی دقیق فارسی، مشتقات و آیات مرتبط',
+    color: '#059669',
+    icon: 'layers',
+  },
+  'aace8e6a-9ebc-4bf9-b2b5-07ec3d38da35': {
+    title: 'افعال قرآن',
+    description: 'مجموعه کامل ۱۴۷۵ فعل قرآن کریم با ریشه، تعداد تکرار، معانی دقیق فارسی و آیات مرتبط',
+    color: '#0284c7',
+    icon: 'book-open',
+  },
+}
+
+function getLocalCustomDecks(): Record<string, any> {
+  if (import.meta.client) {
+    try {
+      const raw = localStorage.getItem('leitner_custom_decks')
+      if (raw) return JSON.parse(raw)
+    } catch {}
+  }
+  return {}
+}
+
+function saveLocalCustomDecks(decksMap: Record<string, any>): void {
+  if (import.meta.client) {
+    localStorage.setItem('leitner_custom_decks', JSON.stringify(decksMap))
+  }
+}
+
+const { data: decksData, refresh: refreshDecks, status: decksFetchStatus } = await useAsyncData('elp-decks-list', async () => {
+  const res = await uepGetDataSearch({
+    index_key: 'qucard',
+    limit: 0,
+    aggregations: { deck_id: 50 },
+  })
+  const customDecks = getLocalCustomDecks()
+  const nowIso = new Date().toISOString()
+
+  const decks = await Promise.all(
+    (res?.aggregations?.deck_id?.buckets || []).map(async (b: any) => {
+      const deckRes = await uepGetDataSearch({
+        index_key: 'qucard',
+        limit: 1,
+        filters: { f_deck: b.key },
+        aggregations: { is_learned: 5 },
+      })
+      const sampleSrc = deckRes?.hits?.hits?.[0]?._source || {}
+      const known = KNOWN_DECKS[b.key] || { title: 'دسته فلش‌کارت', description: '', color: '#0284c7', icon: 'layers' }
+      const custom = customDecks[b.key] || {}
+      const learnedBucket = (deckRes?.aggregations?.is_learned?.buckets || []).find(
+        (lb: any) => lb.key_as_string === 'true' || lb.key === 1 || lb.key === true,
+      )
+      const totalCardsCount = b.doc_count || 0
+      const learnedCardsCount = learnedBucket?.doc_count || 0
+      return {
+        id: b.key,
+        title: custom.title || sampleSrc.deck_title || known.title,
+        description: custom.description || known.description,
+        color: custom.color || known.color,
+        icon: custom.icon || known.icon,
+        createdAt: sampleSrc.created_at || nowIso,
+        totalCardsCount,
+        learnedCardsCount,
+        dueCardsCount: Math.max(0, totalCardsCount - learnedCardsCount),
+      }
+    }),
+  )
+
+  const existingIds = new Set(decks.map((d: any) => d.id))
+  for (const [customId, customData] of Object.entries(customDecks)) {
+    if (!existingIds.has(customId) && !(customData as any)._deleted) {
+      decks.push({
+        id: customId,
+        title: (customData as any).title || 'دسته جدید',
+        description: (customData as any).description || '',
+        color: (customData as any).color || '#4f46e5',
+        icon: (customData as any).icon || 'layers',
+        createdAt: (customData as any).createdAt || nowIso,
+        totalCardsCount: 0,
+        learnedCardsCount: 0,
+        dueCardsCount: 0,
+      })
+    }
+  }
+
+  return { decks }
+})
 
 const isCreateModalOpen = ref(false)
 const isEditModalOpen = ref(false)
@@ -65,10 +155,16 @@ async function handleCreateDeck(): Promise<void> {
 
   isSubmitting.value = true
   try {
-    await $fetch('/api/decks', {
-      method: 'POST',
-      body: newDeckForm.value
-    })
+    const customDecks = getLocalCustomDecks()
+    const newDeckId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+    customDecks[newDeckId] = {
+      title: newDeckForm.value.title.trim(),
+      description: newDeckForm.value.description.trim(),
+      color: newDeckForm.value.color || '#4f46e5',
+      icon: 'layers',
+      createdAt: new Date().toISOString(),
+    }
+    saveLocalCustomDecks(customDecks)
     toast.add({ title: 'موفقیت‌آمیز', description: 'دسته جدید ساخته شد.', color: 'green' })
     newDeckForm.value = { title: '', description: '', color: '#4f46e5' }
     isCreateModalOpen.value = false
@@ -97,10 +193,14 @@ async function handleUpdateDeck(): Promise<void> {
 
   isSubmitting.value = true
   try {
-    await $fetch(`/api/decks/${editingDeckId.value}`, {
-      method: 'PUT',
-      body: editDeckForm.value
-    })
+    const customDecks = getLocalCustomDecks()
+    customDecks[editingDeckId.value] = {
+      ...(customDecks[editingDeckId.value] || {}),
+      title: editDeckForm.value.title.trim(),
+      description: editDeckForm.value.description.trim(),
+      color: editDeckForm.value.color || '#4f46e5',
+    }
+    saveLocalCustomDecks(customDecks)
     toast.add({ title: 'موفقیت‌آمیز', description: 'دسته با موفقیت ویرایش شد.', color: 'green' })
     isEditModalOpen.value = false
     await refreshDecks()
@@ -117,7 +217,9 @@ async function handleDeleteDeck(deckId: string): Promise<void> {
   }
 
   try {
-    await $fetch(`/api/decks/${deckId}`, { method: 'DELETE' })
+    const customDecks = getLocalCustomDecks()
+    customDecks[deckId] = { ...(customDecks[deckId] || {}), _deleted: true }
+    saveLocalCustomDecks(customDecks)
     toast.add({ title: 'انجام شد', description: 'دسته با موفقیت حذف گردید.', color: 'green' })
     await refreshDecks()
   } catch (error: any) {

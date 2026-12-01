@@ -2,8 +2,31 @@
 const colorMode = useColorMode()
 const toast = useToast()
 
-const { data: settingsData, refresh: refreshSettings } = await useFetch('/api/settings')
-const { data: authData } = await useFetch('/api/auth/me')
+const defaultSettings = {
+  boxIntervals: [1, 2, 4, 8, 14],
+  boxIntervalsDays: '1,2,4,8,14',
+  dailyNewCardsLimit: 10,
+  totalBoxCount: 5,
+  soundEnabled: true,
+  animationEnabled: true,
+  theme: 'system',
+}
+
+function readLocalSettings() {
+  if (import.meta.client) {
+    try {
+      const raw = localStorage.getItem('leitner_settings')
+      if (raw) return { ...defaultSettings, ...JSON.parse(raw) }
+    } catch {}
+  }
+  return { ...defaultSettings }
+}
+
+const settingsData = ref<{ settings: any }>({ settings: readLocalSettings() })
+const authData = ref<{ user: any }>({ user: { name: 'کاربر سامانه', email: 'guest@leitner.local' } })
+const refreshSettings = async () => {
+  settingsData.value = { settings: readLocalSettings() }
+}
 
 const isSubmitting = ref(false)
 
@@ -65,10 +88,18 @@ async function handleSaveSettings(): Promise<void> {
   isSubmitting.value = true
 
   try {
-    await $fetch('/api/settings', {
-      method: 'PUT',
-      body: settingsForm.value
-    })
+    const intervalsArray = settingsForm.value.boxIntervalsDays
+      .split(',')
+      .map((s) => Number(s.trim()) || 1)
+    if (import.meta.client) {
+      localStorage.setItem(
+        'leitner_settings',
+        JSON.stringify({
+          ...settingsForm.value,
+          boxIntervals: intervalsArray.length === 5 ? intervalsArray : [1, 2, 4, 8, 14],
+        }),
+      )
+    }
 
     toast.add({
       title: 'موفقیت‌آمیز',

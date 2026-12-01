@@ -1,7 +1,110 @@
 <script setup lang="ts">
 const router = useRouter()
-const { data: analyticsData, refresh: refreshAnalytics } = await useFetch('/api/analytics/summary')
-const { data: decksData } = await useFetch('/api/decks')
+const { uepGetDataSearch } = useElpService()
+
+const KNOWN_DECKS: Record<string, { title: string; description: string; color: string; icon: string }> = {
+  '51873082-db0a-43fb-a5d0-01539c889b32': {
+    title: 'اسماء قران',
+    description: 'مجموعه کامل اسماء قرآن کریم با ریشه، تعداد تکرار، معانی دقیق فارسی، مشتقات و آیات مرتبط',
+    color: '#059669',
+    icon: 'layers',
+  },
+  'aace8e6a-9ebc-4bf9-b2b5-07ec3d38da35': {
+    title: 'افعال قرآن',
+    description: 'مجموعه کامل ۱۴۷۵ فعل قرآن کریم با ریشه، تعداد تکرار، معانی دقیق فارسی و آیات مرتبط',
+    color: '#0284c7',
+    icon: 'book-open',
+  },
+}
+
+const { data: analyticsData, refresh: refreshAnalytics } = await useAsyncData('elp-dashboard-analytics', async () => {
+  const [aggRes, reviewedRes] = await Promise.all([
+    uepGetDataSearch({
+      index_key: 'qucard',
+      limit: 0,
+      aggregations: { deck_id: 50, current_box: 10, is_learned: 5, is_new_card: 5 },
+    }),
+    uepGetDataSearch({
+      index_key: 'qucard',
+      limit: 200,
+      filters: { f_new: "false" },
+    }),
+  ])
+
+  const totalCardsCount = aggRes?.hits?.total?.value || 0
+  const learnedBucket = (aggRes?.aggregations?.is_learned?.buckets || []).find(
+    (b: any) => b.key_as_string === 'true' || b.key === 1 || b.key === true,
+  )
+  const newBucket = (aggRes?.aggregations?.is_new_card?.buckets || []).find(
+    (b: any) => b.key_as_string === 'true' || b.key === 1 || b.key === true,
+  )
+  const learnedCardsCount = learnedBucket?.doc_count || 0
+  const newCardsCount = newBucket?.doc_count || 0
+  const readyForReviewTodayCount = Math.max(0, totalCardsCount - learnedCardsCount)
+  const learningCardsCount = Math.max(0, totalCardsCount - learnedCardsCount - newCardsCount)
+
+  const boxDistribution: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+  for (const b of aggRes?.aggregations?.current_box?.buckets || []) {
+    const num = Number(b.key)
+    if (num >= 1 && num <= 5) boxDistribution[num] = b.doc_count || 0
+  }
+
+  let totalCorrect = 0
+  let totalIncorrect = 0
+  for (const h of reviewedRes?.hits?.hits || []) {
+    totalCorrect += Number(h?._source?.total_correct_count) || 0
+    totalIncorrect += Number(h?._source?.total_incorrect_count) || 0
+  }
+  const totalReviews = totalCorrect + totalIncorrect
+  const successRatePercentage = totalReviews > 0 ? Math.round((totalCorrect / totalReviews) * 100) : 100
+  const overallProgressPercentage = totalCardsCount > 0 ? Math.round((learnedCardsCount / totalCardsCount) * 100) : 0
+
+  const decks = await Promise.all(
+    (aggRes?.aggregations?.deck_id?.buckets || []).map(async (b: any) => {
+      const deckRes = await uepGetDataSearch({
+        index_key: 'qucard',
+        limit: 1,
+        filters: { f_deck: b.key },
+        aggregations: { is_learned: 5 },
+      })
+      const sampleSrc = deckRes?.hits?.hits?.[0]?._source || {}
+      const known = KNOWN_DECKS[b.key] || { title: 'دسته فلش‌کارت', description: '', color: '#0284c7', icon: 'layers' }
+      const dLearnedBucket = (deckRes?.aggregations?.is_learned?.buckets || []).find(
+        (lb: any) => lb.key_as_string === 'true' || lb.key === 1 || lb.key === true,
+      )
+      const dLearned = dLearnedBucket?.doc_count || 0
+      const dTotal = b.doc_count || 0
+      return {
+        id: b.key,
+        title: sampleSrc.deck_title || known.title,
+        description: known.description,
+        color: known.color,
+        icon: known.icon,
+        totalCardsCount: dTotal,
+        learnedCardsCount: dLearned,
+        dueCardsCount: Math.max(0, dTotal - dLearned),
+      }
+    }),
+  )
+
+  return {
+    totalCardsCount,
+    readyForReviewTodayCount,
+    newCardsCount,
+    learnedCardsCount,
+    learningCardsCount,
+    overdueCardsCount: readyForReviewTodayCount,
+    overallProgressPercentage,
+    successRatePercentage,
+    streakDaysCount: totalReviews > 0 ? 1 : 0,
+    boxDistribution,
+    dailyActivity: [],
+    decks,
+  }
+})
+const decksData = computed(() => ({ decks: analyticsData.value?.decks || [] }))
+
+const BOX_ORDINAL_NAMES = ['جعبه اول', 'جعبه دوم', 'جعبه سوم', 'جعبه چهارم', 'جعبه پنجم']
 
 const summary = computed(() => analyticsData.value || {
   totalCardsCount: 0,
@@ -127,7 +230,7 @@ function navigateToStudySession(): void {
         </div>
         <div>
           <div class="text-2xl font-extrabold text-slate-900 dark:text-white">{{ summary.learningCardsCount }}</div>
-          <span class="text-[11px] text-slate-400">در جعبه‌های ۱ تا ۴</span>
+          <span class="text-[11px] text-slate-400">در جعبه‌های اول تا چهارم</span>
         </div>
       </div>
 
@@ -181,7 +284,7 @@ function navigateToStudySession(): void {
               'bg-emerald-50/50 dark:bg-emerald-950/20'
             ]"
           >
-            <span class="text-[11px] font-medium text-slate-500">جعبه {{ boxIndex }}</span>
+            <span class="text-[11px] font-medium text-slate-500">{{ BOX_ORDINAL_NAMES[boxIndex - 1] }}</span>
             <span class="text-lg sm:text-xl font-bold my-1 text-slate-900 dark:text-white">
               {{ summary.boxDistribution[boxIndex] || 0 }}
             </span>

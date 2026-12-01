@@ -6,7 +6,9 @@ import {
   parseIntervalsConfiguration,
   normalizeArabicPersianText,
   evaluateCardSearchMatch,
-  shuffleItemsList
+  shuffleItemsList,
+  BOX_ORDINAL_NAMES,
+  getBoxOrdinalTitle
 } from '../../server/services/leitner/leitner.service'
 import {
   extractCardsFromSheet
@@ -219,5 +221,15 @@ describe('موتور جعبه لایتنر و سناریوهای یادگیری'
     const shuffledList = shuffleItemsList(cardIds)
     expect(shuffledList.length).toBe(cardIds.length)
     expect(shuffledList.sort()).toEqual(cardIds.sort())
+  })
+
+  // سناریو ۱۴: نام‌گذاری ترتیبی جعبه‌ها
+  it('سناریو ۱۴: نام‌گذاری ترتیبی جعبه‌ها به زبان فارسی', () => {
+    expect(getBoxOrdinalTitle(1)).toBe('جعبه اول')
+    expect(getBoxOrdinalTitle(2)).toBe('جعبه دوم')
+    expect(getBoxOrdinalTitle(3)).toBe('جعبه سوم')
+    expect(getBoxOrdinalTitle(4)).toBe('جعبه چهارم')
+    expect(getBoxOrdinalTitle(5)).toBe('جعبه پنجم')
+    expect(BOX_ORDINAL_NAMES[1]).toBe('جعبه اول')
   })
 })

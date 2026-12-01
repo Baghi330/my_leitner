@@ -1,7 +1,60 @@
 <script setup lang="ts">
 const router = useRouter()
-const { data: sessionData, refresh: refreshSession } = await useFetch('/api/study/session')
-const { data: decksData } = await useFetch('/api/decks')
+const { uepGetDataSearch } = useElpService()
+
+const KNOWN_DECKS: Record<string, { title: string; description: string; color: string; icon: string }> = {
+  '51873082-db0a-43fb-a5d0-01539c889b32': {
+    title: 'اسماء قران',
+    description: 'مجموعه کامل اسماء قرآن کریم',
+    color: '#059669',
+    icon: 'layers',
+  },
+  'aace8e6a-9ebc-4bf9-b2b5-07ec3d38da35': {
+    title: 'افعال قرآن',
+    description: 'مجموعه کامل ۱۴۷۵ فعل قرآن کریم',
+    color: '#0284c7',
+    icon: 'book-open',
+  },
+}
+
+const { data: decksData, refresh: refreshSession } = await useAsyncData('elp-study-decks', async () => {
+  const res = await uepGetDataSearch({
+    index_key: 'qucard',
+    limit: 0,
+    aggregations: { deck_id: 50 },
+  })
+  const decks = await Promise.all(
+    (res?.aggregations?.deck_id?.buckets || []).map(async (b: any) => {
+      const deckRes = await uepGetDataSearch({
+        index_key: 'qucard',
+        limit: 1,
+        filters: { f_deck: b.key },
+        aggregations: { is_learned: 5 },
+      })
+      const sampleSrc = deckRes?.hits?.hits?.[0]?._source || {}
+      const known = KNOWN_DECKS[b.key] || { title: 'دسته فلش‌کارت', description: '', color: '#0284c7', icon: 'layers' }
+      const dLearnedBucket = (deckRes?.aggregations?.is_learned?.buckets || []).find(
+        (lb: any) => lb.key_as_string === 'true' || lb.key === 1 || lb.key === true,
+      )
+      const dTotal = b.doc_count || 0
+      const dLearned = dLearnedBucket?.doc_count || 0
+      return {
+        id: b.key,
+        title: sampleSrc.deck_title || known.title,
+        description: known.description,
+        color: known.color,
+        icon: known.icon,
+        totalCardsCount: dTotal,
+        dueCardsCount: Math.max(0, dTotal - dLearned),
+      }
+    }),
+  )
+  return { decks }
+})
+const sessionData = computed(() => {
+  const totalDue = (decksData.value?.decks || []).reduce((sum: number, d: any) => sum + (d.dueCardsCount || 0), 0)
+  return { totalSessionCardsCount: totalDue }
+})
 
 function startGlobalStudy(): void {
   router.push('/study/all')
